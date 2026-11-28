@@ -1,5 +1,6 @@
 /outputs/
 /work/
+/dist/
 /node_modules/
 *.exe
 !/MiniLyricsHost.exe
