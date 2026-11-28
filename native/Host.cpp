@@ -49,7 +49,7 @@ struct Line {std::wstring text,translation;double time=0,duration=0;std::vector<
 struct Layout {Com<IDWriteTextLayout> value;float width=0,height=0;};
 struct Glyph {
  Layout layout;double time=0,duration=1;float x=0,inkLeft=0,inkRight=0,maxEmphasisScale=1.075f;
- bool longNote=false,emphasize=false;
+ bool longNote=false,emphasize=false,lineTail=false;
 };
 struct LyricLayout {
  uint64_t serial=0;
@@ -593,7 +593,8 @@ class App {
  LyricClock indicatorMotion;double lastIndicatorTime=0;
  LyricClock motion;bool transitionActive=false,snapRow=false,testWall=false,freezePlayback=false,layoutDirty=true,stagger=true;double testWallMs=0;int focusIndex=-999,lineCurve=0,wordMode=0,browseIndex=-1,wheelRemainder=0;double browseUntil=0;bool returnFromBrowse=false,manualTransition=false,manualLayoutPending=false;float viewportTop=32,viewportBottom=98,layoutAnchor=44,mainRowHeight=28;uint64_t groupSerial=0,layoutSerial=0,layoutChanges=0;
  Com<ID2D1PathGeometry> playGeometry;
- std::vector<Line> lines;CoverData cover;BackgroundSettings background;BackgroundClock backgroundClock;FluidBackground fluid;
+ std::vector<Line> lines;std::vector<double> nextVocalTimes;
+ CoverData cover;BackgroundSettings background;BackgroundClock backgroundClock;FluidBackground fluid;
  D2D1_COLOR_F bgA=D2D1::ColorF(33/255.f,42/255.f,66/255.f),bgB=D2D1::ColorF(76/255.f,67/255.f,99/255.f);
  D2D1_RECT_F artBounds{};float artRadius=10;TransportGeometry transport{};
  bool seekPending=false;uint64_t seekSerial=0,seekRequest=0;double seekStarted=0,seekFallback=0;
@@ -677,6 +678,14 @@ class App {
   auto built=std::make_shared<LyricLayout>();built->serial=++layoutSerial;built->model=line;
   built->main=layout(line.text,mainFormat.get());built->mainHeight=built->main.height;
   built->glyphs.reserve(line.words.size());
+  const bool explicitTail=std::any_of(line.words.begin(),line.words.end(),[](const Word&word){return word.lineTail;});
+  size_t firstTail=line.words.size();
+  if(!explicitTail){
+   while(firstTail>0){
+    --firstTail;
+    if(hasVocalChar(line.words[firstTail].text))break;
+   }
+  }
   float x=0;
   for(const auto&word:line.words){
    Glyph glyph;
@@ -692,6 +701,7 @@ class App {
    glyph.duration=word.duration;
    glyph.longNote=word.longNote;
    glyph.emphasize=word.emphasize;
+   glyph.lineTail=explicitTail?word.lineTail:built->glyphs.size()>=firstTail;
    glyph.x=x;
    x+=glyph.layout.width;
    built->mainHeight=std::max(built->mainHeight,glyph.layout.height);
@@ -765,7 +775,7 @@ class App {
       if((w.longNote||w.emphasize)&&time>w.time&&time<w.time+w.duration){
        const double elapsed=time-w.time;
        const float tail=w.longNote?longNoteGlow(elapsed,w.duration):0.f;
-       const float emphasis=w.emphasize?emphasisGlow(elapsed,w.duration,isLastVocalWord(g.content->model,i)):0.f;
+        const float emphasis=w.emphasize?emphasisGlow(elapsed,w.duration,w.lineTail):0.f;
        if(tail>0.f||emphasis>0.f)g.resetGlows.push_back({i,tail,emphasis,elapsed>=w.duration*.35?LongNoteFadeOut:200.});
       }
      }
@@ -944,31 +954,26 @@ class App {
   for(WORD t:types)if(t&(C1_ALPHA|C1_DIGIT))return true;
   return false;
  }
- static bool isLastVocalWord(const Line&line,size_t idx){
-  if(idx>=line.words.size())return false;
-  if(line.words[idx].lineTail)return true;
-  for(const auto&w:line.words)if(w.lineTail)return false;
-  for(size_t j=idx+1;j<line.words.size();++j)if(hasVocalChar(line.words[j].text))return false;
-  return true;
- }
- double longNoteTailGap(const Line&line,int lineId,size_t wordIdx)const{
-  if(lineId<0||lineId>=int(lines.size())||wordIdx>=line.words.size())return 0.;
-  if(!isLastVocalWord(line,wordIdx))return 0.;
-  const double end=line.words[wordIdx].time+line.words[wordIdx].duration;
-  for(int nextId=lineId+1;nextId<int(lines.size());++nextId){
-   const auto&next=lines[nextId];
-   if(isInterlude(next)||!hasVocalChar(next.text))continue;
-   const double gap=next.time-end;
+ void rebuildNextVocalTimes(){
+   nextVocalTimes.resize(lines.size());
+   double next=-1.;
+   for(size_t i=lines.size();i>0;){
+    --i;
+    nextVocalTimes[i]=next;
+    if(!isInterlude(lines[i])&&hasVocalChar(lines[i].text))next=lines[i].time;
+   }
+  }
+  double longNoteTailGap(int lineId,const Glyph&word)const{
+   if(!word.lineTail||lineId<0||size_t(lineId)>=nextVocalTimes.size()||nextVocalTimes[lineId]<0.)return 0.;
+   const double gap=nextVocalTimes[lineId]-(word.time+word.duration);
    return (gap>0.&&gap<LongNoteTailMaxGap)?gap:0.;
   }
-  return 0.;
- }
  float wordEmphasisScale(const LyricGroup&row,size_t wordIdx,double time,double now)const{
   if(row.active){
    const auto&w=row.content->glyphs[wordIdx];
    const double elapsed=time-w.time;
    if(w.maxEmphasisScale<=1.f||(!w.emphasize&&!w.longNote)||w.duration<LongNoteFullDuration||elapsed<=0.||elapsed>=w.duration)return 1.f;
-   return std::min(w.maxEmphasisScale,emphasisScale(elapsed,w.duration,w.emphasize,w.longNote,isLastVocalWord(row.content->model,wordIdx)));
+    return std::min(w.maxEmphasisScale,emphasisScale(elapsed,w.duration,w.emphasize,w.longNote,w.lineTail));
   }
   if(wordIdx<row.resetWords.size()&&now-row.resetAt<200){
    const double p=unit((now-row.resetAt)/200.);
@@ -991,8 +996,8 @@ class App {
   const double elapsed=time-w.time;
   if(!row.active&&elapsed<w.duration)return 0.f;
   float glow=0.f;
-  if(w.longNote)glow=longNoteGlow(elapsed,w.duration,longNoteTailGap(row.content->model,lineId,wordIdx));
-  if(w.emphasize&&row.active)glow=std::max(glow,emphasisGlow(elapsed,w.duration,isLastVocalWord(row.content->model,wordIdx)));
+   if(w.longNote)glow=longNoteGlow(elapsed,w.duration,longNoteTailGap(lineId,w));
+   if(w.emphasize&&row.active)glow=std::max(glow,emphasisGlow(elapsed,w.duration,w.lineTail));
   return glow;
  }
  bool hasLongNoteGlow(const LyricGroup&row,int id,double time,double now)const{
@@ -1035,16 +1040,17 @@ class App {
          p.y+(word.layout.height+pad)*p.scale>viewportTop&&p.y-pad*p.scale<viewportBottom;
  }
  void drawGroupAt(Graphics&g,const LyricGroup&r,int id,double time,double now,bool glowOnly=false){
-  if(r.opacity<=0||(glowOnly&&!hasLongNoteGlow(r,id,time,now)))return;
+   if(r.opacity<=0||(glowOnly&&(!valid||untimed||id>index)))return;
   float zoom=std::max(.01f,r.zoom.value(now)),y=r.y.value(now);
-  const float available=std::max(1.f,width-textX-12),rowLeft=lyricLeft(r,id,time,now,zoom),scrollX=textX-rowLeft;
   if(glowOnly){
+    std::optional<float> rowLeft;
    for(size_t i=0;i<r.content->glyphs.size();i++){
     const auto&w=r.content->glyphs[i];
     if(!w.longNote&&!w.emphasize&&r.resetGlows.empty())continue;
     const float glow=wordGlowIntensity(r,id,i,time,now)*r.opacity;
     if(glow<=0.f)continue;
-    const auto p=wordPlacement(r,i,time,now,rowLeft,y,zoom);
+     if(!rowLeft)rowLeft=lyricLeft(r,id,time,now,zoom);
+     const auto p=wordPlacement(r,i,time,now,*rowLeft,y,zoom);
     if(!glowMayBeVisible(w,p))continue;
     GlowTexture* gt=g.acquireGlowTexture(*r.content,i,currentFontSize);
     if(gt&&gt->ready&&gt->bitmap){
@@ -1057,6 +1063,7 @@ class App {
    }
    return;
   }
+   const float available=std::max(1.f,width-textX-12),rowLeft=lyricLeft(r,id,time,now,zoom),scrollX=textX-rowLeft;
   const float clipLeft=textX-2.f,clipRight=textX+available+2.f;
   const bool useMain=r.content->glyphs.empty()||staticPreview();
   RowTexture* tex=g.acquireRowTexture(*r.content,useMain,!useMain,r.translated);
@@ -1375,7 +1382,9 @@ class App {
  Json state(const std::string&type,bool accepted=true){
   Json j=Json::obj();j["type"]=type;j["accepted"]=accepted;j["songId"]=songId;j["lyricCount"]=int(lines.size());j["lyricStatus"]=lyricMode;j["hasClock"]=hasClock;j["revision"]=revision;j["positionMs"]=current();j["playing"]=playing;j["clockValid"]=valid;j["seekPending"]=seekPending;j["seekRequest"]=double(seekRequest);j["error"]=error;j["connectionStale"]=connectionStale;j["ownerMonitored"]=ownerProcess.monitored();
   j["backgroundBackend"]=fluid.backend();j["backgroundGpuReady"]=fluid.gpuReady();if(!fluid.gpuError.empty())j["backgroundGpuError"]=fluid.gpuError;
-  if(type=="background-state")j["background"]=backgroundState();return j;
+  if(type=="background-state")j["background"]=backgroundState();
+  else if(type=="window-state"){j["translation"]=translation;j["top"]=top;j["fps"]=fps;}
+  return j;
  }
  Json diagnostics(const std::string&type,bool accepted=true){Json j=state(type,accepted);j["currentLineIndex"]=index;j["index"]=index;j["frameRunning"]=frameRunning;j["intervalMs"]=int(intervalMs);j["renderCalls"]=double(renderCalls);j["lineBuildCalls"]=double(lineBuildCalls);j["backend"]="Direct2D/DirectWrite";j["hardware"]=hardware;j["renderVisible"]=renderVisible;j["through"]=through;j["top"]=top;j["windowTopmost"]=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;j["windowNoActivate"]=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_NOACTIVATE)!=0;j["fps"]=fps;j["fontSize"]=currentFontSize;j["systemMoving"]=systemMoving;j["frameScheduler"]=frameTimer&&(!systemMoving||modalFrames.active())?(systemMoving?"waitable-posted":"waitable-deadline"):"window-timer";j["coverLoaded"]=!cover.pixels.empty();j["dpi"]=double(dpi);j["coverLeftPx"]=std::round(artBounds.left*scale());j["coverTopPx"]=std::round(artBounds.top*scale());j["coverSidePx"]=std::round(artSize*scale());j["coverRadiusPx"]=std::round(artRadius*scale());j["windowHeightPx"]=std::round(height*scale());j["iconBackend"]="vector";j["windowWidthPx"]=std::round(width*scale());j["barLeftPx"]=transport.left*scale();j["barRightPx"]=transport.right*scale();j["controlYPx"]=transport.y*scale();j["previousPx"]=transport.previous*scale();j["playPx"]=transport.play*scale();j["nextPx"]=transport.next*scale();j["rowStartedMs"]=rowSince;j["focusIndex"]=focusIndex;j["browsing"]=browseIndex>=0;j["browseIndex"]=browseIndex;j["browseRemainingMs"]=browseIndex>=0?std::max(0.,browseUntil-animationWall()):0;j["groupCacheLimit"]=32;j["transitionActive"]=transitionActive;j["transitionProgress"]=unit((motionNow()-rowSince-200)/500);j["transitionMode"]=transitionActive?"group-scroll":"none";j["animationTimeMs"]=motionNow();j["retainedRows"]=int(groups.size());j["layoutChanges"]=double(layoutChanges);j["lookaheadMs"]=stagger?200:0;j["stagger"]=stagger;j["curve"]=lineCurve;j["wordMode"]=wordMode;j["rowTextureBuilds"]=double(graphics.rowTextureBuilds);j["viewportTop"]=viewportTop;j["viewportBottom"]=viewportBottom;j["groupGap"]=GroupGap;j["layoutAnchor"]=layoutAnchor;j["groups"].kind=Json::Array;
   for(const auto&item:groups){const auto&g=item.second;Json v=Json::obj();v["index"]=item.first;v["identity"]=double(g.identity);v["text"]=narrow(g.content->model.text);v["translation"]=g.translated?narrow(g.content->model.translation):"";v["top"]=g.y.value(motionNow());v["target"]=g.y.to;v["startAt"]=g.y.start;v["durationMs"]=g.y.duration;v["height"]=g.renderedHeight(1.f);v["scale"]=g.zoom.value(motionNow());v["scaleTarget"]=g.zoom.to;v["scaleStartAt"]=g.zoom.start;v["scaleDurationMs"]=g.zoom.duration;v["renderedHeight"]=g.renderedHeight(g.zoom.value(motionNow()));v["fontSize"]=currentFontSize*g.zoom.value(motionNow());v["translationFontSize"]=g.translated?translationFontSize*g.zoom.value(motionNow()):0.f;v["rendered"]=groupVisible(g,motionNow());v["mainHeight"]=g.content->mainHeight;v["subOffset"]=g.subtitleOffset(g.zoom.value(motionNow()));v["mainAlpha"]=g.mainAlpha.value(motionNow());v["subAlpha"]=g.subAlpha.value(motionNow());v["active"]=g.active;j["groups"].array.push_back(std::move(v));}
@@ -1439,7 +1448,7 @@ class App {
    if(id!=songId){
     KillTimer(hwnd,LayoutWarmupTimer);nextLayoutToWarm=0;
     flight=LyricFlight();stopBrowsing();songId=id;groups.clear();lyricLayouts.clear();graphics.clearRowTextures();
-    focusIndex=-999;layoutDirty=true;snapRow=true;cancelSeek();lines.clear();lyricMode="waiting";untimed=false;hasClock=false;updatePlaceholders();index=-999;position=0;revision=0;valid=false;error.clear();
+    focusIndex=-999;layoutDirty=true;snapRow=true;cancelSeek();lines.clear();nextVocalTimes.clear();lyricMode="waiting";untimed=false;hasClock=false;updatePlaceholders();index=-999;position=0;revision=0;valid=false;error.clear();
    }
    title=widen(m["title"].s());artist=widen(m["artist"].s());duration=std::max(0.,m["duration"].n());rebuildMeta();auto cover=widen(m["cover"].s());if(cover!=coverUrl)loadCover(cover);update();
   }
@@ -1457,7 +1466,7 @@ class App {
    if(!nextUntimed)std::stable_sort(next.begin(),next.end(),[](const Line&a,const Line&b){return a.time<b.time;});
    bool contentChanged=next!=lines||nextUntimed!=untimed;
    if(contentChanged){if(nextUntimed!=untimed){stopBrowsing();focusIndex=-999;snapRow=true;}untimed=nextUntimed;bool same=index>=0&&index<int(lines.size())&&index<int(next.size())&&lines[index].time==next[index].time&&lines[index].text==next[index].text;
-    flight=LyricFlight();lines=std::move(next);layoutDirty=true;if(!same)snapRow=true;
+    flight=LyricFlight();lines=std::move(next);rebuildNextVocalTimes();layoutDirty=true;if(!same)snapRow=true;
     lyricLayouts.resize(lines.size());
     for(size_t i=0;i<lyricLayouts.size();++i)if(lyricLayouts[i]&&!(lyricLayouts[i]->model==lines[i]))lyricLayouts[i].reset();
     nextLayoutToWarm=0;
@@ -1492,6 +1501,19 @@ class App {
   }
   else if(type=="font"){if(m["size"].kind==Json::Number)setLyricFontSize(m["size"].n());report("host-state");}
   else if(type=="background"){if(readBackground(m)){save();update();}report("background-state");}
+  else if(type=="window"){
+   bool changed=false;
+   if(m["translation"].kind==Json::Bool&&m["translation"].b()!=translation){
+    translation=m["translation"].b();layoutDirty=true;changed=true;
+   }
+   if(m["top"].kind==Json::Bool&&m["top"].b()!=top){
+    const bool previous=top;setTop(m["top"].b());if(top!=previous)changed=true;
+   }
+   const double nextFps=m["fps"].n();
+   if((nextFps==30||nextFps==60)&&nextFps!=fps){fps=int(nextFps);changed=true;}
+   if(changed){save();update();}
+   report("window-state");
+  }
   else if(type=="show"){ShowWindow(hwnd,SW_SHOWNOACTIVATE);constrain();}
   else if(type=="unlock"){setThrough(false);update();}
   else if(type=="reset"){setThrough(false);SetWindowPos(hwnd,nullptr,int(80*scale()),int(80*scale()),int(360*scale()),int(130*scale()),SWP_NOZORDER|SWP_NOACTIVATE);ShowWindow(hwnd,SW_SHOWNOACTIVATE);save();update();}
@@ -1549,19 +1571,18 @@ class App {
    case 1:translation=!translation;layoutDirty=true;persist=true;break;
    case 2:{const bool previous=top;setTop(!top);persist=top!=previous;break;}
    case 3:setThrough(!through);break;
-   case 4:case 5:{const int nextFps=choice==4?30:60;persist=fps!=nextFps;fps=nextFps;break;}
   }
   if(choice!=3)syncHover();
   update();
   if(persist)save();
+  if(choice==1||choice==2)report("window-state");
  }
  void menu(POINT point){
   HMENU menu=CreatePopupMenu();
   AppendMenuW(menu,MF_STRING|(translation?MF_CHECKED:0),1,L"显示翻译");
   AppendMenuW(menu,MF_STRING|(top?MF_CHECKED:0),2,L"置顶");
   AppendMenuW(menu,MF_STRING|(through?MF_CHECKED:0),3,L"鼠标穿透（在插件设置中恢复）");
-  AppendMenuW(menu,MF_STRING|(fps==30?MF_CHECKED:0),4,L"30 FPS");
-  AppendMenuW(menu,MF_STRING|(fps==60?MF_CHECKED:0),5,L"60 FPS");
+  AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
   AppendMenuW(menu,MF_STRING,6,L"关闭小窗");
   SetForegroundWindow(hwnd);
   int choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,0,hwnd,nullptr);
@@ -1606,7 +1627,7 @@ class App {
    }
    case WM_MOUSEMOVE:{float x=GET_X_LPARAM(lp)/scale();if(resizing){POINT point;GetCursorPos(&point);int w=int(clamp(resizeSize.cx+point.x-resizeStart.x,360*scale(),900*scale())),h=int(clamp(resizeSize.cy+point.y-resizeStart.y,MinWindowHeight*scale(),240*scale()));if(w!=geometryPixels.cx||h!=geometryPixels.cy)SetWindowPos(hwnd,nullptr,0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);}else if(dragProgress){dragRatio=transport.ratio(x);update();}else if(!hover&&!through&&syncHover())update();return 0;}
    case WM_MOUSELEAVE:if(!dragProgress&&!resizing&&!systemMoving&&hover){hover=false;update();}return 0;
-   case WM_LBUTTONDOWN:{if(through)return 0;float x=GET_X_LPARAM(lp)/scale(),y=GET_Y_LPARAM(lp)/scale();if(x>width-17&&y>height-17){resizing=true;GetCursorPos(&resizeStart);RECT r;GetWindowRect(hwnd,&r);resizeSize={r.right-r.left,r.bottom-r.top};SetCapture(hwnd);update();return 0;}if(hover&&y<32&&x>width-78){int i=int((x-(width-78))/24);if(i==0){setTop(!top);save();update();}else if(i==1){setThrough(true);update();}else DestroyWindow(hwnd);return 0;}
+   case WM_LBUTTONDOWN:{if(through)return 0;float x=GET_X_LPARAM(lp)/scale(),y=GET_Y_LPARAM(lp)/scale();if(x>width-17&&y>height-17){resizing=true;GetCursorPos(&resizeStart);RECT r;GetWindowRect(hwnd,&r);resizeSize={r.right-r.left,r.bottom-r.top};SetCapture(hwnd);update();return 0;}if(hover&&y<32&&x>width-78){int i=int((x-(width-78))/24);if(i==0){const bool previous=top;setTop(!top);if(top!=previous)save();update();report("window-state");}else if(i==1){setThrough(true);update();}else DestroyWindow(hwnd);return 0;}
     const auto hit=hover?transport.hit(x,y):ControlHit::None;
     if(hit!=ControlHit::None){
      switch(hit){

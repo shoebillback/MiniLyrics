@@ -6,8 +6,8 @@
   const lrcTime=/^\[(\d{1,5}):([0-5]?\d)(?:[.:](\d+))?\]/;
   const lrcInfo=/^\[(?:ar|al|ti|au|by|re|ve|length|offset)\s*:/i;
   const yrcLine=/^\[(\d{1,10}),(\d{1,10})\](.*)$/;
+  const yrcWord=/\((\d{1,10}),(\d{1,10}),\d{1,10}\)/g;
   const instrumental=/^(?:纯音乐\s*[,，。]?\s*请欣赏|纯音乐\s*[,，。]?\s*无歌词)[。！!]?$/;
-  const lrcCredit=/^(?:作[词詞曲]|[词詞]曲|编曲|編曲|原唱|制作人|製作人)\s*[:：]\s*\S/;
 
   function isNeteaseCredit(row){
     if(!row.startsWith('{'))return false;
@@ -39,9 +39,20 @@
     if(lastVocal?.longNote)lastVocal.lineTail=true;
   }
 
-  function parseLrc(raw){
+  function yrcTranslationText(body){
+    const text=body.trimStart();
+    let count=0,end=0,caption='';
+    for(const tag of text.matchAll(yrcWord)){
+      if((!count&&tag.index!==0)||++count>maxWords)return '';
+      caption+=text.slice(end,tag.index);
+      end=tag.index+tag[0].length;
+    }
+    return count?caption+text.slice(end):'';
+  }
+
+  function parseLyricText(raw,translation=false){
     const offset=Number(raw.match(/^\s*\[offset:\s*([+-]?\d{1,10})\s*\]/im)?.[1]??0);
-    const lines=[],plain=[];
+    const lines=[],plain=[],wordTimed=[];
     for(let row of raw.split(/\r?\n/)){
       row=row.trim();
       if(!row||lrcInfo.test(row)||isNeteaseCredit(row))continue;
@@ -50,11 +61,21 @@
         const time=(Number(tag[1])*60+Number(tag[2]))*1000+Number((tag[3]??'').slice(0,3).padEnd(3,'0'));
         times.push(Math.max(0,time-offset));row=row.slice(tag[0].length).trimStart();
       }
-      if(!times.length){if(plain.length<maxLines)plain.push({text:row});continue;}
+      if(!times.length){
+        if(translation&&wordTimed.length<maxLines){
+          const match=yrcLine.exec(row);
+          if(match){
+            const text=yrcTranslationText(match[3]);
+            if(text.trim())wordTimed.push({time:Number(match[1]),text});
+          }
+        }else if(!translation&&plain.length<maxLines)plain.push({text:row});
+        continue;
+      }
       for(const time of times){if(lines.length>=maxLines)break;lines.push({time,text:row});}
       if(lines.length>=maxLines)break;
     }
-    return lines.length?{untimed:false,lines:lines.sort((a,b)=>a.time-b.time)}:{untimed:!!plain.length,lines:plain};
+    if(lines.length||translation)return {untimed:false,lines:(lines.length?lines:wordTimed).sort((a,b)=>a.time-b.time)};
+    return {untimed:!!plain.length,lines:plain};
   }
 
   function parseYrc(raw){
@@ -67,7 +88,7 @@
       const text=body.trimStart();
       if(!text){lines.push({time:Number(start),duration:Number(duration),text:''});continue;}
       const tags=[];
-      for(const tag of text.matchAll(/\((\d{1,10}),(\d{1,10}),\d{1,10}\)/g)){
+      for(const tag of text.matchAll(yrcWord)){
         tags.push(tag);
         if(tags.length>maxWords)break;
       }
@@ -80,16 +101,14 @@
     return lines.sort((a,b)=>a.time-b.time);
   }
 
-  // Prefer strong text matches, then more pairs, then less total time drift.
-  // Translation pairs all have the same quality since their text differs.
-  function alignPairs(left,right,tolerance,quality){
+  // Prefer more pairs, then less total time drift.
+  function alignPairs(left,right,tolerance){
     if(left[left.length-1].time<right[0].time-tolerance||right[right.length-1].time<left[0].time-tolerance)return [];
     const stride=right.length+1;
     const decisions=new Uint8Array((left.length+1)*stride);
     const score=new Float64Array(stride);
     const maxPairs=Math.min(left.length,right.length);
     const matchValue=tolerance*maxPairs+1;
-    const strongBonus=matchValue*(maxPairs+1);
     for(let i=1;i<=left.length;i++){
       let diagonal=0;
       for(let j=1;j<=right.length;j++){
@@ -97,9 +116,8 @@
         let best=above,step=1;
         if(score[j-1]>best){best=score[j-1];step=2;}
         if(distance<=tolerance){
-          const strength=quality(left[i-1],right[j-1],distance);
-          const matched=diagonal+matchValue-distance+strength*strongBonus;
-          if(strength>=0&&matched>=best){best=matched;step=3;}
+          const matched=diagonal+matchValue-distance;
+          if(matched>=best){best=matched;step=3;}
         }
         decisions[i*stride+j]=step;diagonal=above;score[j]=best;
       }
@@ -114,9 +132,9 @@
     return pairs.reverse();
   }
 
-  function matchCluster(left,right,tolerance,quality,onMatch){
+  function matchCluster(left,right,tolerance,onMatch){
     if((left.length+1)*(right.length+1)<=250000){
-      for(const [a,b] of alignPairs(left,right,tolerance,quality))onMatch(left[a],right[b]);
+      for(const [a,b] of alignPairs(left,right,tolerance))onMatch(left[a],right[b]);
       return;
     }
     // Dense clusters use overlapping windows. Commit the earlier prefix
@@ -127,7 +145,7 @@
       const aCut=Math.min(prefix,a.length),bCut=Math.min(prefix,b.length);
       const advanceLeft=a[aCut-1].time<=b[bCut-1].time;
       let nextI=i+(advanceLeft?aCut:0),nextJ=j+(advanceLeft?0:bCut);
-      for(const [x,y] of alignPairs(a,b,tolerance,quality)){
+      for(const [x,y] of alignPairs(a,b,tolerance)){
         if(advanceLeft?x>=aCut:y>=bCut)break;
         onMatch(a[x],b[y]);
         nextI=Math.max(nextI,i+x+1);nextJ=Math.max(nextJ,j+y+1);
@@ -136,53 +154,30 @@
     }
   }
 
-  function matchTimedLines(left,right,tolerance,quality,onMatch){
+  function matchTimedLines(left,right,tolerance,onMatch){
     let startLeft=0,startRight=0,i=0,j=0,previous=-Infinity;
     while(i<left.length||j<right.length){
       const leftTime=left[i]?.time??Infinity,rightTime=right[j]?.time??Infinity;
       const time=Math.min(leftTime,rightTime);
       if(time-previous>tolerance){
-        if(i>startLeft&&j>startRight)matchCluster(left.slice(startLeft,i),right.slice(startRight,j),tolerance,quality,onMatch);
+        if(i>startLeft&&j>startRight)matchCluster(left.slice(startLeft,i),right.slice(startRight,j),tolerance,onMatch);
         startLeft=i;startRight=j;
       }
       if(leftTime<=rightTime)i++;
       else j++;
       previous=time;
     }
-    if(i>startLeft&&j>startRight)matchCluster(left.slice(startLeft),right.slice(startRight),tolerance,quality,onMatch);
+    if(i>startLeft&&j>startRight)matchCluster(left.slice(startLeft),right.slice(startRight),tolerance,onMatch);
   }
 
-  function oneEditApart(a,b){
-    if(Math.min(a.length,b.length)<4||Math.abs(a.length-b.length)>1)return false;
-    if(a.length>b.length)[a,b]=[b,a];
-    let i=0;
-    while(i<a.length&&a[i]===b[i])i++;
-    return a.slice(i+(a.length===b.length?1:0))===b.slice(i+1);
-  }
-
-  function mergeTimedLyrics(lrc,yrc){
-    const firstVocal=yrc.find(line=>line.words&&line.text.trim()).time;
-    lrc=lrc.filter(line=>line.time>=firstVocal||!lrcCredit.test(line.text));
-    const matchKey=line=>({line,time:line.time,text:line.text.trim(),
-      key:line.text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu,'')});
-    const covered=new Set();
-    matchTimedLines(lrc.map(matchKey),yrc.map(matchKey),1000,(a,b,distance)=>{
-      if(a.key===b.key&&(a.key!==''||distance===0&&a.text===b.text))return 1;
-      if(a.text&&b.text&&(distance===0||distance<=120&&oneEditApart(a.key,b.key)))return 0;
-      return -1;
-    },a=>covered.add(a.line));
-    return [...yrc,...lrc.filter(line=>!covered.has(line))].sort((a,b)=>a.time-b.time);
-  }
-
-  function addTranslations(lines,translation){
-    const original=lines.filter(line=>line.text.trim());
+  function addTranslations(original,translation){
     const translated=translation.filter(line=>line.text.trim());
-    // A lower-priority entry at an already translated timestamp must stay
-    // there. Keep those original rows in the alignment for other nearby entries.
-    const translatedTimes=new Set(original.filter(line=>line.translation).map(line=>line.time));
-    matchTimedLines(original,translated,500,(a,b)=>translatedTimes.has(b.time)&&a.time!==b.time?-1:0,(line,match)=>{
-      if(!line.translation)line.translation=match.text;
+    let matched=false;
+    matchTimedLines(original,translated,500,(line,match)=>{
+      line.translation=match.text;
+      matched=true;
     });
+    return matched;
   }
 
   function addInterludes(lines){
@@ -220,9 +215,9 @@
     const hasCloudLyrics=cloud&&payload?.code==null&&(original!==undefined||dynamic!==undefined||payload?.nolyric===true);
     if(payload?.code!==200&&!hasCloudLyrics)throw requestError('网易云歌词返回异常（code: '+String(payload?.code??'缺失')+'）',true);
     if(payload.nolyric===true)return {mode:'instrumental',lines:[]};
-    const lrc=parseLrc(original??''),yrc=parseYrc(dynamic??'');
+    const yrc=parseYrc(dynamic??'');
     const hasWords=yrc.some(line=>line.words&&line.text.trim());
-    let {lines,untimed}=hasWords?{lines:mergeTimedLyrics(lrc.untimed?[]:lrc.lines,yrc),untimed:false}:lrc;
+    let {lines,untimed}=hasWords?{lines:yrc,untimed:false}:parseLyricText(original??'');
     const textLines=lines.filter(line=>line.text.trim());
     if(textLines.length===1&&instrumental.test(textLines[0].text.trim()))return {mode:'instrumental',lines:[]};
     if(!textLines.length||(payload.uncollected===true&&textLines.length===1&&textLines[0].text.trim()==='暂无歌词'))return {mode:'empty',lines:[]};
@@ -230,8 +225,7 @@
     if(!untimed){
       for(const field of hasWords?['ytlrc','ttlrc','tlyric']:['tlyric','ytlrc','ttlrc']){
         const text=raw(field);if(!text)continue;
-        const translation=parseLrc(text);
-        addTranslations(lines,translation.untimed?parseYrc(text):translation.lines);
+        if(addTranslations(textLines,parseLyricText(text,true).lines))break;
       }
       if(hasWords)lines=addInterludes(lines);
       for(let i=0;i<lines.length;i++){

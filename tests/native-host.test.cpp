@@ -1015,7 +1015,7 @@ struct NativeTest {
    Line l0,l1;
    l0.time=0;l0.duration=2000;l0.text=L"Hold";l0.words={{L"Hold",0,2000,true}};
    l1.time=4000;l1.duration=1000;l1.text=L"Next";l1.words={{L"Next",4000,1000,false}};
-   a.lines={l0,l1};a.index=0;a.position=3000;f.layout(0);
+   a.lines={l0,l1};a.rebuildNextVocalTimes();a.index=0;a.position=3000;f.layout(0);
    double now=a.motionNow();
    require(a.wordGlowIntensity(a.group(0),0,0,3000,now)>.12f,"tail handoff holds ember across 2s vocal gap");
    require(a.wordGlowIntensity(a.group(0),0,0,4125,now)>.04f&&a.wordGlowIntensity(a.group(0),0,0,4125,now)<.12f,"tail handoff fades out over 250ms after next line starts");
@@ -1248,8 +1248,8 @@ struct NativeTest {
    l0.time=0;l0.duration=2050;l0.text=L"Hold\x3002";
    l0.words={{L"Hold",0,2000,true,false},{L"\x3002",2000,50,false,false}};
    l1.time=3600;l1.duration=1000;l1.text=L"Next";l1.words={{L"Next",3600,1000,false,false}};
-   a.lines={l0,l1};a.index=0;a.position=2800;f.layout(0);
-   expectNear(a.longNoteTailGap(a.lines[0],0,0),1600.,"GetStringTypeW fallback ignores standalone Chinese punctuation");
+   a.lines={l0,l1};a.rebuildNextVocalTimes();a.index=0;a.position=2800;f.layout(0);
+   expectNear(a.longNoteTailGap(0,a.group(0).content->glyphs[0]),1600.,"GetStringTypeW fallback ignores standalone Chinese punctuation");
    require(a.wordGlowIntensity(a.group(0),0,0,2800,a.motionNow())>.12f,"long-note handoff continues across gap despite trailing Chinese punctuation");
    // Verify JSON lineTail wire marker preserves explicit tail continuity too.
    Json msg=Json::obj();msg["type"]="lyrics";msg["songId"]="";msg["lines"].kind=Json::Array;
@@ -1258,12 +1258,16 @@ struct NativeTest {
    jw1["text"]="\xe3\x80\x82";jw1["time"]=2000;jw1["duration"]=50;
    jl0["time"]=0;jl0["duration"]=2050;jl0["words"].kind=Json::Array;jl0["words"].array={jw0,jw1};
    jl1["time"]=3600;jl1["duration"]=1000;jl1["text"]="Next";
-   msg["lines"].array={jl0,jl1};
+   Json punctuation=Json::obj();punctuation["time"]=2200;punctuation["text"]="\xe2\x80\xa6";
+   msg["lines"].array={jl0,punctuation,jl1};
    a.receive(msg);
    require(a.lines[0].words[0].lineTail&&!a.lines[0].words[1].lineTail,"JSON lyrics bridge preserves lineTail marker");
-   Line punctuation;punctuation.time=2200;punctuation.text=L"\x2026";
-   a.lines.insert(a.lines.begin()+1,punctuation);
-   expectNear(a.longNoteTailGap(a.lines[0],0,0),1600.,"lineTail marker yields 1600ms handoff gap");
+   const auto layout=a.group(0).content;
+   expectNear(a.longNoteTailGap(0,layout->glyphs[0]),1600.,"lineTail marker skips a punctuation-only row");
+   msg["lines"].array.back()["time"]=4200;
+   a.receive(msg);
+   require(a.group(0).content==layout,"changing the next lyric time preserves the earlier text layout");
+   expectNear(a.longNoteTailGap(0,layout->glyphs[0]),2200.,"next vocal timing refreshes even when the prior layout survives");
   }
   // 14. P2 #11: Invalid native style values preserve existing state instead of clamping to new effects.
   {
@@ -1320,7 +1324,7 @@ struct NativeTest {
    Line l0,l1;
    l0.time=0;l0.duration=500;l0.text=L"风";l0.words={{L"风",0,500,true,true,false}};
    l1.time=2500;l1.duration=1000;l1.text=L"Next";l1.words={{L"Next",2500,1000,false,false,false}};
-   a.lines={l0,l1};a.index=0;a.position=175;f.layout(0);
+   a.lines={l0,l1};a.rebuildNextVocalTimes();a.index=0;a.position=175;f.layout(0);
    const float shortPeak=a.wordGlowIntensity(a.group(0),0,0,175,a.motionNow());
    expectNear(shortPeak,longNoteStrength(500),"500ms CJK short tail reaches tiered peak by 35%");
    require(shortPeak>.35f&&shortPeak<.5f,"500ms short tail peaks gentler than >=1s full glow");
@@ -1469,13 +1473,67 @@ struct NativeTest {
   }
   std::cout<<"PASS: bounded glow cache, screen culling, direct sweep and swell, and adjacent word spacing\n";
  }
+ static void windowSettings(const std::filesystem::path&directory){
+  Fixture f;auto&a=f.a;
+  const auto path=directory.empty()?std::filesystem::temp_directory_path()/"MiniLyrics-window-settings.json":directory/"window-settings.json";
+  a.settingsPath=path.wstring();
+  const auto readSettings=[&](){
+   std::ifstream file(path,std::ios::binary);return std::string((std::istreambuf_iterator<char>(file)),{});
+  };
+  const auto receive=[&](const char*json){a.receive(JsonParser(json).parse());};
+  const auto matches=[&](const Json&state,const char*translationKey,const char*topKey,const char*fpsKey,bool translation,bool top,int fps){
+   return state[translationKey].kind==Json::Bool&&state[translationKey].b()==translation&&
+          state[topKey].kind==Json::Bool&&state[topKey].b()==top&&state[fpsKey].n()==fps;
+  };
+  f.lines(1);f.layout(10);
+  require(a.group(10).translated,"window settings fixture starts with a visible translation");
+  a.setTop(true);
+  {std::ofstream file(path);file<<"untouched";}
+  ValidateRect(a.hwnd,nullptr);
+  receive(R"({"type":"window"})");
+  require(readSettings()=="untouched"&&!GetUpdateRect(a.hwnd,nullptr,FALSE),"empty window query neither saves nor repaints");
+  require(matches(a.state("window-state"),"translation","top","fps",true,true,60),"window state reports the actual settings");
+  const auto hostState=a.state("host-state");
+  require(hostState["translation"].kind==Json::Null&&hostState["top"].kind==Json::Null&&hostState["fps"].kind==Json::Null,
+          "ordinary host state stays compact");
+
+  receive(R"({"type":"window","translation":false,"top":false,"fps":30})");
+  require(!a.translation&&!a.top&&a.fps==30&&!a.group(10).translated,"valid settings change the layout and host state");
+  require((GetWindowLongPtrW(a.hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)==0,"topmost setting changes the window style");
+  require(matches(JsonParser(readSettings()).parse(),"Translation","Top","Fps",false,false,30),"valid settings are saved");
+
+  {std::ofstream file(path);file<<"untouched";}
+  ValidateRect(a.hwnd,nullptr);
+  receive(R"({"type":"window","translation":1,"top":"false","fps":45})");
+  receive(R"({"type":"window","fps":"30"})");
+  receive(R"({"type":"window","fps":30.5})");
+  receive(R"({"type":"window","translation":false,"top":false,"fps":30})");
+  require(!a.translation&&!a.top&&a.fps==30,"invalid and unchanged values leave settings intact");
+  require(readSettings()=="untouched"&&!GetUpdateRect(a.hwnd,nullptr,FALSE),"invalid and unchanged values neither save nor repaint");
+
+  a.finishMenu(1);
+  require(a.translation&&matches(JsonParser(readSettings()).parse(),"Translation","Top","Fps",true,false,30),"menu translation toggles and saves");
+  a.finishMenu(2);
+  require(a.top&&matches(JsonParser(readSettings()).parse(),"Translation","Top","Fps",true,true,30),"menu topmost toggles and saves");
+  a.hover=true;
+  a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(a.width-70),10));
+  require(!a.top&&matches(JsonParser(readSettings()).parse(),"Translation","Top","Fps",true,false,30),"pin button toggles and saves topmost");
+
+  {std::ofstream file(path);file<<"untouched";}
+  a.finishMenu(5);
+  require(a.fps==30&&readSettings()=="untouched","removed 60 FPS menu command cannot change settings");
+  a.fps=60;
+  a.finishMenu(4);
+  require(a.fps==60&&readSettings()=="untouched","removed 30 FPS menu command cannot change settings");
+  std::cout<<"PASS: native window setting queries, persistence and menu commands\n";
+ }
  static void focusedEffects(){modernEffects();effects091();std::cout<<"PASS: "<<checks<<" focused native effect checks\n";}
  static void run(const std::filesystem::path&directory,bool includeGpu=true){
   lyricStates();browseBoundary();startupPreview();typography();motionGeometry();scheduling();pixels(directory);interludes(directory);browseInterludes(directory);seekFlights(directory);
   modernEffects();
   effects091();
   if(includeGpu)backgrounds(directory);
-  pausedBrowse();viewportRows();fontSizes(directory);cleanup(directory);preludeRows(directory);
+   pausedBrowse();viewportRows();fontSizes(directory);windowSettings(directory);cleanup(directory);preludeRows(directory);
   if(includeGpu)movingFrames(directory);
   wordScrolling(directory);
   if(includeGpu){resizeRendering(directory);optimizations(directory);}

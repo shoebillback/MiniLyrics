@@ -25,6 +25,8 @@ function coverPng(){const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(1,0);ihdr.wri
    {time:5000,duration:5000,text:'下一行',words:[]}]},'lyrics-ack');
   await request({type:'clock',position:1000,playing:true,valid:true,duration:30000},'host-state');
   let state=await inspect();assert.ok(state.windowWidthPx>=360*(state.dpi/96)-1);assert.ok(state.windowHeightPx>=130*(state.dpi/96)-1);assert.equal(state.backend,'Direct2D/DirectWrite');assert.equal(state.first,'你好 🎵');assert.equal(state.second,'Hello');
+  const windowOptions=({translation,top,fps})=>({translation,top,fps});
+  assert.deepEqual(windowOptions(await request({type:'window'},'window-state')),{translation:true,top:true,fps:60});
   const beforeDuplicate=await inspect();
   const sameLines=[{time:0,duration:5000,text:'你好 🎵',translation:'Hello',words:[{text:'你好 🎵',time:0,duration:3000}]},{time:5000,duration:5000,text:'下一行',words:[]}];
   await request({type:'lyrics',songId:'local-unicode',revision:2,lines:sameLines},'lyrics-ack');
@@ -32,7 +34,12 @@ function coverPng(){const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(1,0);ihdr.wri
   sameLines[0].translation='Updated translation';
   await request({type:'lyrics',songId:'local-unicode',revision:3,lines:sameLines},'lyrics-ack');
   state=await inspect();assert.equal(state.second,'Updated translation');assert.equal(state.rowStartedMs,beforeDuplicate.rowStartedMs);
-  await request({type:'test-settings',translation:false,through:true,top:false,fps:60},'test-settings-ack');
+  assert.deepEqual(windowOptions(await request({type:'window',translation:false,top:false,fps:30},'window-state')),{translation:false,top:false,fps:30});
+  await request({type:'test-settings',hover:true},'test-settings-ack');
+  const pinned=await request({type:'test-click',x:state.windowWidthPx/(state.dpi/96)-70,y:10},'window-state');
+  assert.deepEqual(windowOptions(pinned),{translation:false,top:true,fps:30});
+  await request({type:'window',top:false,fps:60},'window-state');
+  await request({type:'test-settings',through:true},'test-settings-ack');
   state=await inspect();assert.equal(state.through,true);assert.equal(state.top,false);assert.equal(state.fps,60);assert.equal(state.second,'下一行');assert.ok(state.intervalMs<=17);assert.equal(state.error,'');
   send({type:'unlock'});state=await inspect();assert.equal(state.through,false);
   const rejected=await request({type:'lyrics',songId:'old-track',lines:[{time:0,text:'wrong'}]},'lyrics-ack');assert.equal(rejected.accepted,false);assert.equal((await inspect()).first,'你好 🎵');

@@ -38,6 +38,33 @@
     wordMode=normalizeChoice(plugin.getConfig?.('lyricWordMode',0),0,1,0);
   }catch{}
   function sendStyle(){send({type:'style',curve,stagger,wordMode});}
+  const windowDefaults={translation:true,top:true,fps:60};
+  const windowConfigKeys={translation:'windowTranslation',top:'windowTop',fps:'windowFps'};
+  const windowFields=Object.keys(windowConfigKeys);
+  const windowSettings={};
+  let syncWindowUI=null;
+  const validWindowSetting=(field,value)=>field==='fps'?value===30||value===60:typeof value==='boolean';
+  const windowSetting=field=>windowSettings[field]??windowDefaults[field];
+  for(const field of windowFields){
+    try{
+      const value=plugin.getConfig?.(windowConfigKeys[field]);
+      if(validWindowSetting(field,value))windowSettings[field]=value;
+    }catch{}
+  }
+  function storeWindowSetting(field,value){
+    if(!validWindowSetting(field,value)||windowSettings[field]===value)return false;
+    windowSettings[field]=value;
+    saveConfig(windowConfigKeys[field],value);
+    return true;
+  }
+  function changeWindowSetting(field,value){
+    if(storeWindowSetting(field,value))send({type:'window',[field]:value});
+    syncWindowUI?.();
+  }
+  function receiveWindowState(message){
+    for(const field of windowFields)storeWindowSetting(field,message[field]);
+    syncWindowUI?.();
+  }
   const normalizeFontSize=value=>Number.isFinite(Number(value))&&value!==''?Math.max(14,Math.min(36,Math.round(Number(value)))):21;
   let fontSize=21;try{fontSize=normalizeFontSize(plugin.getConfig?.('fontSize',21));}catch{}
   function sendFont(){send({type:'font',size:fontSize});}
@@ -507,7 +534,8 @@
             hostState=m;
           }
           refreshStatus();
-        }else if(m.type==='host-state'||m.type==='background-state'){hostState=m;refreshStatus();}
+        }else if(m.type==='window-state')receiveWindowState(m);
+        else if(m.type==='host-state'||m.type==='background-state'){hostState=m;refreshStatus();}
         else command(m);
       }catch(err){console.debug('[MiniLyrics]',err);}
     };
@@ -525,6 +553,7 @@
     }
     if(fontSize!==probeFont)sendFont();
     sendStyle();sendBackground();
+    send({type:'window',...windowSettings});
     status='已连接';tick();
   }
   function connectWindow(own){
@@ -618,6 +647,7 @@
     if(shortcutFrame!==null)window.cancelAnimationFrame(shortcutFrame);
     shortcutFrame=null;shortcutAnchor=null;
     shortcutButton?.remove();shortcutButton=null;shortcutStyle?.remove();shortcutStyle=null;
+    syncWindowUI=null;
     const previous=socket;socket=null;releaseConnection();previous?.close();
     for(const [target,name,fn]of listeners)target.removeEventListener?.(name,fn);
   }
@@ -895,8 +925,9 @@
       controls.append(...list);
       row.append(caption,controls);section.append(row);
     };
-    const lyricsSection=create('section','ml-section'),backgroundSection=create('section','ml-section');
+    const lyricsSection=create('section','ml-section'),windowSection=create('section','ml-section'),backgroundSection=create('section','ml-section');
     lyricsSection.append(create('h3',null,'歌词'));
+    windowSection.append(create('h3',null,'小窗'));
     backgroundSection.append(create('h3',null,'背景'));
     const fontRange=create('input','ml-range');fontRange.type='range';fontRange.min='14';fontRange.max='36';fontRange.step='1';fontRange.value=String(fontSize);
     fontRange.setAttribute('aria-label','歌词字号滑块');
@@ -934,6 +965,23 @@
     addRow(lyricsSection,'换行动画',[curveInput,curveSeg.group],{labelFor:curveInput.id});
     addRow(lyricsSection,'错峰滚动',staggerInput,{labelFor:staggerInput.id});
     addRow(lyricsSection,'逐字高亮',[wordModeInput,wordModeSeg.group],{labelFor:wordModeInput.id});
+    const translationInput=makeSwitch('miniLyrics-window-translation',windowSetting('translation'));
+    const topInput=makeSwitch('miniLyrics-window-top',windowSetting('top'));
+    const fpsChoices=[[30,'30 FPS'],[60,'60 FPS']];
+    const fpsInput=makeSelect('miniLyrics-window-fps',fpsChoices,windowSetting('fps'));
+    const fpsSeg=makeSegmented(fpsInput,fpsChoices);
+    syncWindowUI=()=>{
+      translationInput.checked=windowSetting('translation');
+      topInput.checked=windowSetting('top');
+      fpsInput.value=String(windowSetting('fps'));
+      fpsSeg.sync();
+    };
+    translationInput.onchange=()=>changeWindowSetting('translation',translationInput.checked);
+    topInput.onchange=()=>changeWindowSetting('top',topInput.checked);
+    fpsInput.onchange=()=>changeWindowSetting('fps',Number(fpsInput.value));
+    addRow(lyricsSection,'显示翻译',translationInput,{labelFor:translationInput.id});
+    addRow(windowSection,'窗口置顶',topInput,{labelFor:topInput.id});
+    addRow(windowSection,'小窗帧率',[fpsInput,fpsSeg.group],{labelFor:fpsInput.id});
     const mode=makeSelect('miniLyrics-background-mode',[[0,'现有渐变'],[1,'Lyricify · 标准'],[2,'Lyricify · 明显流动'],[3,'Lyricify · 暗色']],background.mode);
     const animated=makeSwitch('miniLyrics-background-animated',background.animated);
     const speedChoices=[[.5,'慢速'],[1,'标准'],[2,'快速']];
@@ -951,9 +999,9 @@
     addRow(backgroundSection,'流动速度',[speed,speedSeg.group],{labelFor:speed.id});
     addRow(backgroundSection,'背景帧率',[rate,rateSeg.group],{labelFor:rate.id,hint:'FPS · 仅动态流动时生效'});
     refreshControls();
-    el.append(lyricsSection,backgroundSection);
+    el.append(lyricsSection,windowSection,backgroundSection);
     const footer=create('footer','ml-footer'),links=create('div','ml-links');
-    footer.append(create('p','ml-help','拖动封面移动小窗，右下角缩放。滚轮回看歌词，点击歌词跳转。右键小窗可调整翻译、置顶和帧率。'),links);
+    footer.append(create('p','ml-help','拖动封面移动小窗，右下角缩放。滚轮回看歌词，点击歌词跳转。右键小窗可快捷切换翻译、置顶与鼠标穿透。'),links);
     for(const [label,url]of [['源码与许可证','https://github.com/shoebillback/MiniLyrics'],['反馈问题','https://github.com/shoebillback/MiniLyrics/issues']]){
       const link=create('a',null,label);link.href=url;
       link.onclick=event=>{event.preventDefault();betterncm.ncm.openUrl(url);};links.append(link);
@@ -963,6 +1011,7 @@
   window.__miniLyrics={open,dispose,getStatus:()=>status,getDiagnostics:()=>({version:MINILYRICS_VERSION,status,songId:song.id,ncmId:song.ncmId,
     progressSource:player?'网易云播放器':'未同步',positionMs:live(),playing:clock.playing,valid:clock.valid,lyricCount:publishedLyrics?.lines.length??0,
     lyricMode:lyricState.mode,lyricError:lyricState.error,lyricTransport:lyricState.transport,lyricSource:lyricStatus[lyricState.mode],lyricRevision,lyricId:song.lyricId??'',offset,curve,stagger,wordMode,
+    translation:windowSetting('translation'),top:windowSetting('top'),fps:windowSetting('fps'),
     host:hostState,playerVersion:player?.version??null,playerFresh:playerTimelineFresh(),playerDiagnostics:playerAdapter?.getDiagnostics?.()??null,
     seekPending:!!pendingSeek,seekRequest:lastSeekId,playbackState:playback.snapshot(),fontSize,background:{...background}})};
   listen(window,'focus',resyncPage);

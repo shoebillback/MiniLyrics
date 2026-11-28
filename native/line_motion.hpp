@@ -3,23 +3,23 @@
 #include "lyric_motion.hpp"
 inline constexpr int LineCurveSpring=4;
 struct SpringParams {double mass=1,stiffness=100,damping=15,epsilon=.01;};
-inline void springEvaluate(double x0,double v0,double s,const SpringParams&p,double&outX,double&outV){
- if(s<=0){outX=x0;outV=v0;return;}
+inline void springEvaluate(double x0,double v0,double s,const SpringParams&p,double&outX,double*outV=nullptr){
+ if(s<=0){outX=x0;if(outV)*outV=v0;return;}
  const double m=std::max(.01,p.mass),k=std::max(.01,p.stiffness),c=std::max(.01,p.damping);
  const double g=c/(2.*m),w0Sq=k/m,disc=g*g-w0Sq;
  if(disc<-1e-9){
   const double wd=std::sqrt(-disc),A=x0,B=(v0+g*x0)/wd,e=std::exp(-g*s),cs=std::cos(wd*s),sn=std::sin(wd*s);
   outX=e*(A*cs+B*sn);
-  outV=e*((B*wd-A*g)*cs-(A*wd+B*g)*sn);
+  if(outV)*outV=e*((B*wd-A*g)*cs-(A*wd+B*g)*sn);
  }else if(std::abs(disc)<=1e-9){
   const double A=x0,B=v0+g*x0,e=std::exp(-g*s);
   outX=e*(A+B*s);
-  outV=e*(B-g*(A+B*s));
+  if(outV)*outV=e*(B-g*(A+B*s));
  }else{
   const double sq=std::sqrt(disc),r1=-g+sq,r2=-g-sq;
   const double c1=(v0-r2*x0)/(r1-r2),c2=x0-c1,e1=std::exp(r1*s),e2=std::exp(r2*s);
   outX=c1*e1+c2*e2;
-  outV=c1*r1*e1+c2*r2*e2;
+  if(outV)*outV=c1*r1*e1+c2*r2*e2;
  }
 }
 inline double springSettleMs(double x0,double v0,const SpringParams&p){
@@ -36,8 +36,8 @@ inline double springSettleMs(double x0,double v0,const SpringParams&p){
  }
  for(double s=.02;s<=3.;s+=.02){
   double ox=0,ov=0,nx=0,nv=0;
-  springEvaluate(x0,v0,s,p,ox,ov);
-  springEvaluate(x0,v0,s+.02,p,nx,nv);
+  springEvaluate(x0,v0,s,p,ox,&ov);
+  springEvaluate(x0,v0,s+.02,p,nx,&nv);
   if(std::abs(ox)<=eps&&std::abs(ov)<=eps*10.&&std::abs(nx)<=eps&&std::abs(nv)<=eps*10.)return std::max(16.,s*1000.);
  }
  return 3000.;
@@ -45,10 +45,10 @@ inline double springSettleMs(double x0,double v0,const SpringParams&p){
 inline double lineEase(double x,int curve){
  if(curve==0)return lyricEase(x);if(x<=0)return 0;if(x>=1)return 1;
  if(curve==LineCurveSpring){
-  double ox=0,ov=0,endX=0,endV=0;
+  double ox=0,endX=0;
   const SpringParams sp{.9,90.,15.,.001};
-  springEvaluate(-1.,0.,unit(x)*.85,sp,ox,ov);
-  springEvaluate(-1.,0.,.85,sp,endX,endV);
+  springEvaluate(-1.,0.,unit(x)*.85,sp,ox);
+  springEvaluate(-1.,0.,.85,sp,endX);
   const double denom=1.+endX;
   return denom>1e-6?(1.+ox)/denom:unit(x);
  }
@@ -67,30 +67,30 @@ struct LineTrack {
  };
  float from=0,to=0;double start=0,duration=0;int curve=0;
  bool spring=false;double v0=0;SpringParams params{};CarrySegment carry{};
- static float evalSegment(bool isSpring,float f,float t,double st,double dur,double vel0,int crv,const SpringParams&sp,double now,double&outVel){
-  if(dur<=0||now>=st+dur){outVel=0;return t;}
-  if(now<=st){outVel=isSpring?vel0:0;return f;}
+ static float evalSegment(bool isSpring,float f,float t,double st,double dur,double vel0,int crv,const SpringParams&sp,double now,double*outVel){
+  if(dur<=0||now>=st+dur){if(outVel)*outVel=0;return t;}
+  if(now<=st){if(outVel)*outVel=isSpring?vel0:0;return f;}
   if(isSpring){
-   double ox=0,ov=0;
-   springEvaluate(double(f)-double(t),vel0,(now-st)/1000.,sp,ox,ov);
-   outVel=ov;return float(double(t)+ox);
+   double ox=0;
+   springEvaluate(double(f)-double(t),vel0,(now-st)/1000.,sp,ox,outVel);
+   return float(double(t)+ox);
   }
-  const double u=(now-st)/dur,h=.5;
-  const float pos=mixf(f,t,lineEase(u,crv));
-  const double uNext=std::min(1.,(now+h-st)/dur),uPrev=std::max(0.,(now-h-st)/dur);
-  const double dt=std::max(1e-6,(uNext-uPrev)*dur/1000.);
-  outVel=(mixf(f,t,lineEase(uNext,crv))-mixf(f,t,lineEase(uPrev,crv)))/dt;
-  return pos;
+  if(outVel){
+   const double h=.5;
+   const double uNext=std::min(1.,(now+h-st)/dur),uPrev=std::max(0.,(now-h-st)/dur);
+   const double dt=std::max(1e-6,(uNext-uPrev)*dur/1000.);
+   *outVel=(mixf(f,t,lineEase(uNext,crv))-mixf(f,t,lineEase(uPrev,crv)))/dt;
+  }
+  return mixf(f,t,lineEase((now-st)/dur,crv));
  }
- float value(double now)const{
-  double vel=0;
-  if(carry.valid&&now<start)return evalSegment(carry.spring,carry.from,carry.to,carry.start,carry.duration,carry.v0,carry.curve,carry.params,now,vel);
-  return evalSegment(spring,from,to,start,duration,v0,curve,params,now,vel);
+ float evaluate(double now,double*outVel)const{
+  if(carry.valid&&now<start)return evalSegment(carry.spring,carry.from,carry.to,carry.start,carry.duration,carry.v0,carry.curve,carry.params,now,outVel);
+  return evalSegment(spring,from,to,start,duration,v0,curve,params,now,outVel);
  }
+ float value(double now)const{return evaluate(now,nullptr);}
  double velocity(double now)const{
   double vel=0;
-  if(carry.valid&&now<start){evalSegment(carry.spring,carry.from,carry.to,carry.start,carry.duration,carry.v0,carry.curve,carry.params,now,vel);return vel;}
-  evalSegment(spring,from,to,start,duration,v0,curve,params,now,vel);return vel;
+  evaluate(now,&vel);return vel;
  }
  bool active(double now)const{
   if(carry.valid&&now<start)return true;
@@ -108,13 +108,13 @@ struct LineTrack {
    CarrySegment nextCarry=carry.valid&&now<start?carry:CarrySegment{true,spring,from,to,start,duration,v0,curve,params};
    const double launchAt=now+delay;
    double launchVel=0;
-   const float launchPos=evalSegment(nextCarry.spring,nextCarry.from,nextCarry.to,nextCarry.start,nextCarry.duration,nextCarry.v0,nextCarry.curve,nextCarry.params,launchAt,launchVel);
+   const float launchPos=evalSegment(nextCarry.spring,nextCarry.from,nextCarry.to,nextCarry.start,nextCarry.duration,nextCarry.v0,nextCarry.curve,nextCarry.params,launchAt,&launchVel);
    carry=nextCarry;from=launchPos;v0=launchVel;to=p;start=launchAt;spring=true;curve=LineCurveSpring;params=sp;
    duration=springSettleMs(double(from)-double(to),v0,sp);
    return;
   }
-  const double curVel=active(now)?velocity(now):0.;
-  const float curVal=value(now);
+  double curVel=0.;
+  const float curVal=evaluate(now,active(now)?&curVel:nullptr);
   carry={};from=curVal;v0=curVel;to=p;start=now+std::max(0.,delay);spring=true;curve=LineCurveSpring;params=sp;
   duration=springSettleMs(double(from)-double(to),v0,sp);
   if(duration<=0){from=to=p;v0=0;}

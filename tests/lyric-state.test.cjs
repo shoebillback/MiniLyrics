@@ -12,7 +12,7 @@ test('absolute word timestamps are never guessed from proximity to the line',()=
 test('YRC uses absolute word time, keeps timed gaps and matches available translations',()=>{
  const result=parseLyrics({code:200,lrc:{lyric:'[00:08.00]fallback'},
   yrc:{lyric:'{"t":0,"c":[{"tx":"Credits"}]}\n[8000,1200](7990,250,0)Hello (8250,900,0)world\n[9200,5800]\n[15000,1000](15000,1000,0)Next'},
-  ytlrc:{lyric:'[00:08.15]你好'},tlyric:{lyric:'[00:15.00]下一句'}});
+  ytlrc:{lyric:'[8150,1000](7800,500,0)你(8300,500,0)好\n[15000,1000](15000,1000,0)下一句'}});
  assert.equal(result.mode,'timed');assert.equal(result.lines.length,3);
  assert.deepEqual(result.lines[0].words,[{text:'Hello ',time:7990,duration:250},{text:'world',time:8250,duration:900}]);
  assert.equal(result.lines[0].translation,'你好');assert.equal(result.lines[2].translation,'下一句');
@@ -22,22 +22,18 @@ test('LRC fallback handles repeated timestamps, file offset and literal punctuat
  const {mode,lines}=parseLyrics({code:200,yrc:{lyric:'[10100,900]bad word timing'},lrc:{lyric:'[ti:Title]\n[00:10.1][00:20.250]。。。\n[offset:+100]'}});
  assert.equal(mode,'timed');assert.deepEqual(lines.map(line=>[line.time,line.text,line.isInterlude]),[[10000,'。。。',false],[20150,'。。。',false]]);
 });
-test('bad YRC rows fall back individually and valid YRC rows keep their word timing',()=>{
+test('bad YRC rows are skipped without splicing LRC fallback rows into valid YRC',()=>{
  const tooMany=Array.from({length:501},(_,i)=>`(${15000+i},1,0)字`).join('');
  const result=parseLyrics({code:200,lrc:{lyric:'[00:10]First\n[00:13]Fallback\n[00:15]Word limit\n[00:18]Last'},
   yrc:{lyric:`{"c":[{"tx":"Credits"}],"t":0}\n[10030,500]  (10030,500,0)First!\ninvalid row\n[13000,500]broken\n[15000,501]${tooMany}\n[18000,500](18000,500,0)Last`}});
- assert.deepEqual(result.lines.map(line=>[line.time,line.text,line.words.length]),[[10030,'First!',1],[13000,'Fallback',0],[15000,'Word limit',0],[18000,'Last',1]]);
+ assert.deepEqual(result.lines.filter(line=>!line.isInterlude).map(line=>[line.time,line.text,line.words.length]),[[10030,'First!',1],[18000,'Last',1]]);
 });
-test('partial YRC replaces only corresponding LRC lines, even with a timing or punctuation difference',()=>{
- const result=parseLyrics({code:200,lrc:{lyric:'[00:10]First\n[00:14]Second\n[00:18]Third'},
-  yrc:{lyric:'[10200,500](10200,500,0)First!'}});
- assert.deepEqual(result.lines.map(line=>[line.text,line.words.length]),[['First!',1],['Second',0],['Third',0]]);
-});
-test('YRC replaces a near spelling variant and keeps distinct adjacent and earlier lyrics',()=>{
- const result=parseLyrics({code:200,lrc:{lyric:'[00:00]作词 : Example\n[00:05]A real intro lyric\n[00:10]Colour\n[00:10.180]再见'},
-  yrc:{lyric:'{"t":0,"c":[{"tx":"Credits"}]}\n[10020,70](10020,70,0)Color\n[10100,80](10100,80,0)走吧'}});
- assert.deepEqual(result.lines.map(line=>[line.time,line.text,line.words.length]),
-  [[5000,'A real intro lyric',0],[10020,'Color',1],[10100,'走吧',1],[10180,'再见',0]]);
+test('valid YRC does not splice LRC lines even when timing drifts >1s or wording differs',()=>{
+ const result=parseLyrics({code:200,
+  lrc:{lyric:'[00:00]作词 : Example\n[00:48.55]却只能想象而已\n[01:02.76]Honey Honey\n[01:05.00]Extra LRC line'},
+  yrc:{lyric:'{"t":0,"c":[{"tx":"Credits"}]}\n[48560,2660](48560,2660,0)这只能想像而已\n[61350,2640](61350,2030,0)Honey (63380,610,0)Honey'}});
+ assert.deepEqual(result.lines.filter(line=>!line.isInterlude).map(line=>[line.time,line.text,line.words.length]),
+  [[48560,'这只能想像而已',1],[61350,'Honey Honey',2]]);
 });
 test('nearby translated rows stay in order and both remain available',()=>{
  const result=parseLyrics({code:200,lrc:{lyric:'[00:10.000]First\n[00:10.300]Second'},
@@ -58,10 +54,16 @@ test('a song-sized dense cluster keeps translated rows across alignment windows'
  assert.equal(result.lines.length,5000);
  assert.ok(result.lines.every((line,i)=>line.translation==='Translation '+i));
 });
-test('lower-priority translations for already matched rows do not spill into neighbouring rows',()=>{
+test('the first matched translation source wins for the whole song',()=>{
  const result=parseLyrics({code:200,yrc:{lyric:'[10000,400](10000,400,0)First\n[10400,400](10400,400,0)Second\n[12000,400](12000,400,0)Third'},
-  ytlrc:{lyric:'[00:10.00]优先译文'},tlyric:{lyric:'[00:09.80]无对应译文\n[00:10.00]重复译文\n[00:12.00]第三句'}});
- assert.deepEqual(result.lines.map(line=>line.translation),['优先译文','','第三句']);
+  ytlrc:{lyric:'[00:10.00]优先译文'},tlyric:{lyric:'[00:10.350]优先译文\n[00:12.00]第三句'}});
+ assert.deepEqual(result.lines.map(line=>line.translation),['优先译文','','']);
+});
+test('the next translation source is tried when the preferred one has no aligned rows',()=>{
+ const result=parseLyrics({code:200,yrc:{lyric:'[10000,400](10000,400,0)First\n[10400,400](10400,400,0)Second'},
+  ytlrc:{lyric:'[1200,400](1200,400,0)时间轴不匹配'},ttlrc:{lyric:'[00:10.00]第一句'},
+  tlyric:{lyric:'[00:10.400]最低优先级'}});
+ assert.deepEqual(result.lines.map(line=>line.translation),['第一句','']);
 });
 test('instrumental flag and variable-length LRC fractions work without special lyric text',()=>{
  assert.deepEqual(parseLyrics({code:200,nolyric:true}),{mode:'instrumental',lines:[]});
@@ -118,7 +120,7 @@ test('explicit gaps stay single and only YRC with an explicit positive duration 
  assert.equal(lrc.lines.length,2);assert.ok(lrc.lines.every(line=>!line.isInterlude));
  const mixed=parseLyrics({code:200,yrc:{lyric:'[1000,0](1000,100,0)First\n[25000,1000](25000,1000,0)Last'},
   lrc:{lyric:'[00:12]LRC only'}});
- assert.deepEqual(mixed.lines.map(line=>line.text),['First','LRC only','Last']);assert.ok(mixed.lines.every(line=>!line.isInterlude));
+ assert.deepEqual(mixed.lines.map(line=>line.text),['First','Last']);assert.ok(mixed.lines.every(line=>!line.isInterlude));
 });
 test('same-track metadata and reconnect retain lyric mode and content',async()=>{
  const f=fixture({fetchLyrics:()=>({code:200,lrc:{lyric:'read me\nsecond line'}})});try{await f.open();const count=f.sent.filter(m=>m.type==='lyrics').length;
