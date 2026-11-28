@@ -83,6 +83,112 @@ struct CoverQueue {
  bool cancelled(uint64_t requestEpoch){std::lock_guard<std::mutex> lock(mutex);return stop||epoch!=requestEpoch;}
 };
 
+inline std::wstring neteaseCoverThumbnailUrl(const std::wstring&url){
+ if(url.empty())return {};
+ URL_COMPONENTS parts{};parts.dwStructSize=sizeof(parts);
+ parts.dwHostNameLength=parts.dwUrlPathLength=parts.dwExtraInfoLength=DWORD(-1);
+ if(!WinHttpCrackUrl(url.c_str(),0,0,&parts)||(parts.nScheme!=INTERNET_SCHEME_HTTP&&parts.nScheme!=INTERNET_SCHEME_HTTPS))return {};
+ std::wstring host(parts.lpszHostName,parts.dwHostNameLength);
+ std::wstring hostLower=host;
+ for(auto&ch:hostLower)ch=wchar_t(std::towlower(ch));
+ const bool isNeteaseHost=hostLower==L"music.126.net"||(hostLower.size()>14&&hostLower.compare(hostLower.size()-14,14,L".music.126.net")==0);
+ if(!isNeteaseHost)return {};
+ std::wstring path(parts.lpszUrlPath,parts.dwUrlPathLength);
+ if(path.empty())path=L"/";
+ std::wstring extra(parts.lpszExtraInfo,parts.dwExtraInfoLength);
+ const size_t hashPos=extra.find(L'#');
+ if(hashPos!=std::wstring::npos)extra.resize(hashPos);
+ std::wstring extraLower=extra;
+ for(auto&ch:extraLower)ch=wchar_t(std::towlower(ch));
+ const bool hasParam=extraLower.rfind(L"?param=",0)==0||extraLower.find(L"&param=")!=std::wstring::npos;
+ if(!hasParam)extra+=(extra.find(L'?')==std::wstring::npos?L"?param=512y512":L"&param=512y512");
+ const bool defaultPort=(parts.nScheme==INTERNET_SCHEME_HTTP&&parts.nPort==INTERNET_DEFAULT_HTTP_PORT)||
+                        (parts.nScheme==INTERNET_SCHEME_HTTPS&&parts.nPort==INTERNET_DEFAULT_HTTPS_PORT);
+ std::wstring out=defaultPort?L"https://":(parts.nScheme==INTERNET_SCHEME_HTTPS?L"https://":L"http://");
+ out+=host;
+ if(!defaultPort&&parts.nPort>0){out.push_back(L':');out+=std::to_wstring(parts.nPort);}
+ out+=path;
+ out+=extra;
+ return out==url?std::wstring{}:out;
+}
+
+inline std::vector<BYTE> resampleCoverSquare(const std::vector<BYTE>&src,UINT srcW,UINT srcH,UINT dstSide){
+ if(!srcW||!srcH||!dstSide||src.size()<size_t(srcW)*srcH*4)return {};
+ const UINT srcSide=std::min(srcW,srcH);
+ const UINT cropX=(srcW-srcSide)/2,cropY=(srcH-srcSide)/2;
+ const double ratio=double(srcSide)/double(dstSide);
+ const double scale=std::max(1.,ratio);
+ const double radius=2.*scale;
+ auto mitchell=[](double x){
+  x=std::abs(x);
+  if(x<1.)return ((7.*x-12.)*x*x+16./3.)/6.;
+  if(x<2.)return (((-7./3.*x+12.)*x-20.)*x+32./3.)/6.;
+  return 0.;
+ };
+ struct TapSpan {int lo=0;size_t offset=0,count=0;};
+ std::vector<TapSpan> spans(dstSide);
+ std::vector<float> weights;
+ weights.reserve(size_t(dstSide)*size_t(std::ceil(radius*2.)+4));
+ for(UINT d=0;d<dstSide;++d){
+  const double center=(double(d)+.5)*ratio-.5;
+  const int lo=std::max(0,int(std::floor(center-radius)));
+  const int hi=std::min(int(srcSide)-1,int(std::ceil(center+radius)));
+  const size_t offset=weights.size();
+  double sum=0.;
+  for(int k=lo;k<=hi;++k){
+   const float w=float(mitchell((double(k)-center)/scale));
+   weights.push_back(w);
+   sum+=w;
+  }
+  if(std::abs(sum)<1e-6){
+   weights.resize(offset);
+   const int fallback=std::max(0,std::min(int(srcSide)-1,int(std::lround(center))));
+   weights.push_back(1.f);
+   spans[d]={fallback,offset,1};
+  }else{
+   const float invSum=float(1./sum);
+   for(size_t i=offset;i<weights.size();++i)weights[i]*=invSum;
+   spans[d]={lo,offset,weights.size()-offset};
+  }
+ }
+ std::vector<float> tmp(size_t(srcSide)*dstSide*4,0.f);
+ for(UINT sy=0;sy<srcSide;++sy){
+  const size_t srcRow=(size_t(cropY+sy)*srcW+cropX)*4;
+  const size_t dstRow=size_t(sy)*dstSide*4;
+  for(UINT dx=0;dx<dstSide;++dx){
+   const auto&sp=spans[dx];
+   float b=0.f,g=0.f,r=0.f,a=0.f;
+   for(size_t i=0;i<sp.count;++i){
+    const float w=weights[sp.offset+i];
+    const size_t idx=srcRow+size_t(sp.lo+int(i))*4;
+    b+=src[idx]*w;g+=src[idx+1]*w;r+=src[idx+2]*w;a+=src[idx+3]*w;
+   }
+   const size_t outIdx=dstRow+size_t(dx)*4;
+   tmp[outIdx]=b;tmp[outIdx+1]=g;tmp[outIdx+2]=r;tmp[outIdx+3]=a;
+  }
+ }
+ std::vector<BYTE> out(size_t(dstSide)*dstSide*4,0);
+ for(UINT dy=0;dy<dstSide;++dy){
+  const auto&sp=spans[dy];
+  const size_t outRow=size_t(dy)*dstSide*4;
+  for(UINT dx=0;dx<dstSide;++dx){
+   float b=0.f,g=0.f,r=0.f,a=0.f;
+   for(size_t i=0;i<sp.count;++i){
+    const float w=weights[sp.offset+i];
+    const size_t idx=(size_t(sp.lo+int(i))*dstSide+dx)*4;
+    b+=tmp[idx]*w;g+=tmp[idx+1]*w;r+=tmp[idx+2]*w;a+=tmp[idx+3]*w;
+   }
+   const int alpha=int(std::lround(clamp(a,0.,255.)));
+   const size_t outIdx=outRow+size_t(dx)*4;
+   out[outIdx]=BYTE(std::lround(clamp(b,0.,double(alpha))));
+   out[outIdx+1]=BYTE(std::lround(clamp(g,0.,double(alpha))));
+   out[outIdx+2]=BYTE(std::lround(clamp(r,0.,double(alpha))));
+   out[outIdx+3]=BYTE(alpha);
+  }
+ }
+ return out;
+}
+
 struct CoverDownloader {
  HINTERNET session=nullptr;Com<IWICImagingFactory> factory;bool comInit=false;
  CoverDownloader(){
@@ -92,6 +198,16 @@ struct CoverDownloader {
  }
  ~CoverDownloader(){factory.reset();if(session)WinHttpCloseHandle(session);if(comInit)CoUninitialize();}
  std::unique_ptr<CoverData> fetch(const std::wstring&url,uint64_t epoch,CoverQueue*queue=nullptr){
+  if(url.empty()){auto out=std::make_unique<CoverData>();out->epoch=epoch;out->status=CoverStatus::Empty;return out;}
+  std::wstring thumb=neteaseCoverThumbnailUrl(url);
+  if(!thumb.empty()){
+   auto primary=fetchOnce(thumb,epoch,queue);
+   if(primary->status!=CoverStatus::PermanentError)return primary;
+  }
+  return fetchOnce(url,epoch,queue);
+ }
+private:
+ std::unique_ptr<CoverData> fetchOnce(const std::wstring&url,uint64_t epoch,CoverQueue*queue){
   auto out=std::make_unique<CoverData>();out->epoch=epoch;
   auto cancelled=[&]{return queue&&queue->cancelled(epoch);};
   if(url.empty()){out->status=CoverStatus::Empty;return out;}
@@ -183,13 +299,29 @@ struct RowTexture {
 };
 
 struct Graphics {
- ID2D1RenderTarget*target=nullptr;Com<ID2D1SolidColorBrush> brush;Com<ID2D1LinearGradientBrush> gradient,sweepBrush,sweepFadeBrush;Com<ID2D1Bitmap> cover,background;Com<ID2D1BitmapBrush> coverBrush,backgroundBrush;uint64_t backgroundRevision=0;bool coverOpaque=true;
+ ID2D1RenderTarget*target=nullptr;Com<ID2D1SolidColorBrush> brush;Com<ID2D1LinearGradientBrush> gradient,sweepBrush,sweepFadeBrush,metaFadeBrush;Com<ID2D1Bitmap> cover,background;Com<ID2D1BitmapBrush> coverBrush,backgroundBrush;uint64_t backgroundRevision=0;UINT coverTargetSide=0;bool coverOpaque=true;
  float sweepFadeHigh=-1.f;
  std::unordered_map<uint64_t,RowTexture> rowTextures;uint64_t textTick=0,rowTextureBuilds=0,glowTextureBuilds=0;
  size_t totalRowTextureBytes=0,maxAtlasBytes=4u*1024u*1024u,maxRowTextureBytes=32u*1024u*1024u;
  void clearRowTextures(){rowTextures.clear();totalRowTextureBytes=0;}
- void clear(){clearRowTextures();sweepFadeBrush.reset();sweepFadeHigh=-1.f;sweepBrush.reset();backgroundBrush.reset();background.reset();backgroundRevision=0;coverBrush.reset();cover.reset();coverOpaque=true;gradient.reset();brush.reset();target=nullptr;}
+ void clear(){clearRowTextures();metaFadeBrush.reset();sweepFadeBrush.reset();sweepFadeHigh=-1.f;sweepBrush.reset();backgroundBrush.reset();background.reset();backgroundRevision=0;coverBrush.reset();cover.reset();coverTargetSide=0;coverOpaque=true;gradient.reset();brush.reset();target=nullptr;}
  void resize(float w,float h){if(gradient)gradient->SetEndPoint(D2D1::Point2F(w,h*.5f));}
+ ID2D1LinearGradientBrush* ensureMetaFadeBrush(float fadeStart,float fadeEnd){
+  if(!target)return nullptr;
+  if(!metaFadeBrush){
+   D2D1_GRADIENT_STOP stops[]={{0.f,D2D1::ColorF(1.f,1.f,1.f,1.f)},{1.f,D2D1::ColorF(1.f,1.f,1.f,0.f)}};
+   Com<ID2D1GradientStopCollection> collection;Com<ID2D1LinearGradientBrush> next;
+   if(SUCCEEDED(target->CreateGradientStopCollection(stops,2,collection.put()))&&
+      SUCCEEDED(target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(fadeStart,0.f),D2D1::Point2F(fadeEnd,0.f)),collection.get(),next.put()))){
+    metaFadeBrush=std::move(next);
+   }
+  }
+  if(metaFadeBrush){
+   metaFadeBrush->SetStartPoint(D2D1::Point2F(fadeStart,0.f));
+   metaFadeBrush->SetEndPoint(D2D1::Point2F(fadeEnd,0.f));
+  }
+  return metaFadeBrush.get();
+ }
  ID2D1LinearGradientBrush* ensureSweepBrush(float highAlpha=1.f){
   if(!target)return nullptr;
   if(highAlpha>=.999f){
@@ -555,22 +687,31 @@ struct Graphics {
   D2D1_GRADIENT_STOP stops[]={{0,a},{1,b}};Com<ID2D1GradientStopCollection> collection;Com<ID2D1LinearGradientBrush> next;
   check(target->CreateGradientStopCollection(stops,2,collection.put()));check(target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0,0),D2D1::Point2F(w,h*.5f)),collection.get(),next.put()));gradient=std::move(next);
  }
- void updateCover(const CoverData&image){
-  if(image.pixels.empty()){coverBrush.reset();cover.reset();coverOpaque=true;return;}
-  bool opaque=true;for(size_t i=3;i<image.pixels.size();i+=4)if(image.pixels[i]<255){opaque=false;break;}
+ void updateCover(const CoverData&image,UINT targetSidePx=0){
+  if(image.pixels.empty()){coverBrush.reset();cover.reset();coverTargetSide=0;coverOpaque=true;return;}
+  std::vector<BYTE> scaled;
+  const std::vector<BYTE>*sourcePixels=&image.pixels;
+  UINT uploadW=image.width,uploadH=image.height;
+  const UINT srcSide=std::min(image.width,image.height);
+  if(targetSidePx>0&&srcSide>targetSidePx){
+   scaled=resampleCoverSquare(image.pixels,image.width,image.height,targetSidePx);
+   if(!scaled.empty()){sourcePixels=&scaled;uploadW=uploadH=targetSidePx;}
+  }
+  coverTargetSide=targetSidePx;
+  bool opaque=true;for(size_t i=3;i<sourcePixels->size();i+=4)if((*sourcePixels)[i]<255){opaque=false;break;}
   coverOpaque=opaque;
-  if(cover&&cover->GetPixelSize().width==image.width&&cover->GetPixelSize().height==image.height){
-   check(cover->CopyFromMemory(nullptr,image.pixels.data(),image.width*4));
+  if(cover&&cover->GetPixelSize().width==uploadW&&cover->GetPixelSize().height==uploadH){
+   check(cover->CopyFromMemory(nullptr,sourcePixels->data(),uploadW*4));
    if(!coverBrush)check(target->CreateBitmapBrush(cover.get(),D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_CLAMP,D2D1_EXTEND_MODE_CLAMP,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR),coverBrush.put()));
    return;
   }
-  Com<ID2D1Bitmap> next;check(target->CreateBitmap(D2D1::SizeU(image.width,image.height),image.pixels.data(),image.width*4,D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED)),next.put()));
+  Com<ID2D1Bitmap> next;check(target->CreateBitmap(D2D1::SizeU(uploadW,uploadH),sourcePixels->data(),uploadW*4,D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED)),next.put()));
   Com<ID2D1BitmapBrush> nextBrush;check(target->CreateBitmapBrush(next.get(),D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_CLAMP,D2D1_EXTEND_MODE_CLAMP,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR),nextBrush.put()));
   cover=std::move(next);coverBrush=std::move(nextBrush);
  }
- void init(ID2D1RenderTarget*t,D2D1_COLOR_F a,D2D1_COLOR_F b,const CoverData&image,float w,float h){
+ void init(ID2D1RenderTarget*t,D2D1_COLOR_F a,D2D1_COLOR_F b,const CoverData&image,float w,float h,UINT coverSidePx=0){
   clear();target=t;check(t->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White),brush.put()));
-  updateGradient(a,b,w,h);updateCover(image);
+  updateGradient(a,b,w,h);updateCover(image,coverSidePx);
  }
 };
 
@@ -591,8 +732,9 @@ class App {
  size_t nextLayoutToWarm=0;
  static constexpr UINT_PTR LayoutWarmupTimer=5;
  LyricClock indicatorMotion;double lastIndicatorTime=0;
- LyricClock motion;bool transitionActive=false,snapRow=false,testWall=false,freezePlayback=false,layoutDirty=true,stagger=true;double testWallMs=0;int focusIndex=-999,lineCurve=0,wordMode=0,browseIndex=-1,wheelRemainder=0;double browseUntil=0;bool returnFromBrowse=false,manualTransition=false,manualLayoutPending=false;float viewportTop=32,viewportBottom=98,layoutAnchor=44,mainRowHeight=28;uint64_t groupSerial=0,layoutSerial=0,layoutChanges=0;
- Com<ID2D1PathGeometry> playGeometry;
+ LyricClock motion;LineTrack hoverTrack{};bool transitionActive=false,snapRow=false,testWall=false,freezePlayback=false,layoutDirty=true,stagger=true;double testWallMs=0;int focusIndex=-999,lineCurve=0,wordMode=0,browseIndex=-1,wheelRemainder=0;double browseUntil=0;bool returnFromBrowse=false,manualTransition=false,manualLayoutPending=false;float viewportTop=32,viewportBottom=98,layoutAnchor=44,mainRowHeight=28;uint64_t groupSerial=0,layoutSerial=0,layoutChanges=0;
+ static constexpr float ToolbarSlotStep=22.f,ToolbarLeftInset=117.f,MetaHoverRightMargin=122.f;
+ Com<ID2D1PathGeometry> playGeometry,heartGeometry;
  std::vector<Line> lines;std::vector<double> nextVocalTimes;
  CoverData cover;BackgroundSettings background;BackgroundClock backgroundClock;FluidBackground fluid;
  D2D1_COLOR_F bgA=D2D1::ColorF(33/255.f,42/255.f,66/255.f),bgB=D2D1::ColorF(76/255.f,67/255.f,99/255.f);
@@ -604,7 +746,7 @@ class App {
  bool positionInPixels=false;
  SIZE geometryPixels{};float geometryDpi=0;
  RECT normalWindowRect{};float normalWindowScale=1.f;bool hasNormalRect=false;
- bool playing=false,valid=false,hasClock=false,untimed=false,through=false,top=true,translation=true,hover=false,dragProgress=false,resizing=false,closing=false,hardware=false,frameRunning=false;
+ bool playing=false,valid=false,hasClock=false,untimed=false,through=false,top=true,translation=true,hover=false,dragProgress=false,resizing=false,closing=false,hardware=false,frameRunning=false,liked=false,likeAvailable=false;
  bool demo=false,renderVisible=false;int fps=60,index=-999;UINT intervalMs=200;uint64_t renderCalls=0,lineBuildCalls=0,coverEpoch=0;double dragRatio=0;
  POINT resizeStart{};SIZE resizeSize{};
  double current()const{return position+(playing&&valid&&!freezePlayback?std::max(0.,nowMs()-anchor):0.);}
@@ -670,7 +812,33 @@ class App {
   lyricLayouts.clear();nextLayoutToWarm=0;graphics.clearRowTextures();
   placeholder=Layout();updatePlaceholders();save();update();scheduleLayoutWarmup();
  }
- void rebuildMeta(){metaLayout=layout(title+(artist.empty()?L"":L"  ·  "+artist),metaFormat.get(),std::max(20.f,width-textX-85));if(metaLayout.value){DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};Com<IDWriteInlineObject>sign;if(SUCCEEDED(textFactory->CreateEllipsisTrimmingSign(metaFormat.get(),sign.put())))metaLayout.value->SetTrimming(&trim,sign.get());}}
+ void rebuildMeta(){
+  if(!metaFormat&&textFactory)makeFormat(metaFormat,11.5,DWRITE_FONT_WEIGHT_NORMAL);
+  metaLayout=layout(title+(artist.empty()?L"":L"  ·  "+artist),metaFormat.get());
+ }
+ float hoverTarget()const{return (hover&&!through)?1.f:0.f;}
+ void syncHoverTransition(bool snap=false){
+  const float target=hoverTarget();
+  if(snap||!renderVisible)hoverTrack.snap(target);
+  else hoverTrack.target(target,animationWall(),0,180,2);
+ }
+ float metaRightFor(float hoverMix)const{return std::max(textX+20.f,mixf(width-12.f,width-MetaHoverRightMargin,hoverMix));}
+ int toolbarHit(float x,float y)const{
+  if(y<0.f||y>=32.f||x<width-ToolbarLeftInset||x>=width-7.f)return -1;
+  return std::min(4,int(std::floor((x-(width-ToolbarLeftInset))/ToolbarSlotStep)));
+ }
+ void ensureHeartGeometry(){
+  if(heartGeometry||!factory)return;
+  Com<ID2D1PathGeometry> geo;Com<ID2D1GeometrySink> sink;
+  if(FAILED(factory->CreatePathGeometry(geo.put()))||FAILED(geo->Open(sink.put())))return;
+  sink->BeginFigure(D2D1::Point2F(0.f,4.5f),D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(-4.8f,1.4f),D2D1::Point2F(-5.8f,-2.2f),D2D1::Point2F(-2.9f,-4.1f)));
+  sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(-1.4f,-5.1f),D2D1::Point2F(-0.3f,-4.2f),D2D1::Point2F(0.f,-2.5f)));
+  sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(0.3f,-4.2f),D2D1::Point2F(1.4f,-5.1f),D2D1::Point2F(2.9f,-4.1f)));
+  sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(5.8f,-2.2f),D2D1::Point2F(4.8f,1.4f),D2D1::Point2F(0.f,4.5f)));
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  if(SUCCEEDED(sink->Close()))heartGeometry=std::move(geo);
+ }
  const std::shared_ptr<LyricLayout>& cachedLayout(size_t at){
   if(lyricLayouts.size()!=lines.size())lyricLayouts.resize(lines.size());
   auto&cached=lyricLayouts[at];const auto&line=lines[at];
@@ -895,6 +1063,7 @@ class App {
   preludePreview=-1;for(size_t i=0;i<lines.size();i++){const auto&line=lines[i];if(!line.isInterlude&&(!line.text.empty()||!line.translation.empty()||std::any_of(line.words.begin(),line.words.end(),[](const Word&w){return !w.text.empty();}))){preludePreview=int(i);break;}}
  }
  void recordNormalBounds(){if(!hwnd||IsIconic(hwnd))return;RECT r{};if(GetWindowRect(hwnd,&r)&&r.right>r.left&&r.bottom>r.top){normalWindowRect=r;normalWindowScale=scale();hasNormalRect=true;}}
+ UINT coverDisplayPixels()const{return std::max(1u,UINT(std::lround(artSize*scale())));}
  bool geometry(){
   RECT rect{};GetClientRect(hwnd,&rect);
   if(geometryPixels.cx==rect.right&&geometryPixels.cy==rect.bottom&&geometryDpi==dpi)return false;
@@ -906,7 +1075,11 @@ class App {
   viewportTop=32;viewportBottom=std::min(height-28,transport.y-14);
   check(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(artBounds,artRadius,artRadius),coverClip.put()));
   HRGN region=CreateRoundRectRgn(0,0,rect.right+1,rect.bottom+1,int(34*scale()),int(34*scale()));if(!SetWindowRgn(hwnd,region,FALSE))DeleteObject(region);
-  graphics.resize(width,height);rebuildMeta();layoutDirty=true;return true;
+  graphics.resize(width,height);
+  if(graphics.target&&!cover.pixels.empty()&&!resizing&&graphics.coverTargetSide!=coverDisplayPixels()){
+   try{graphics.updateCover(cover,coverDisplayPixels());}catch(...){graphics.clear();}
+  }
+  layoutDirty=true;return true;
  }
  void ensureTarget(){
   RECT rect{};GetClientRect(hwnd,&rect);auto size=D2D1::SizeU(std::max(1L,rect.right),std::max(1L,rect.bottom));
@@ -916,7 +1089,7 @@ class App {
    HRESULT hr=factory->CreateHwndRenderTarget(props,D2D1::HwndRenderTargetProperties(hwnd,D2D1::SizeU(std::max(1L,rect.right),std::max(1L,rect.bottom)),D2D1_PRESENT_OPTIONS_IMMEDIATELY),target.put());hardware=SUCCEEDED(hr);
    if(FAILED(hr)){props.type=D2D1_RENDER_TARGET_TYPE_SOFTWARE;check(factory->CreateHwndRenderTarget(props,D2D1::HwndRenderTargetProperties(hwnd,D2D1::SizeU(std::max(1L,rect.right),std::max(1L,rect.bottom)),D2D1_PRESENT_OPTIONS_IMMEDIATELY),target.put()));}
    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-  }if(!graphics.target)graphics.init(target.get(),bgA,bgB,cover,width,height);
+  }if(!graphics.target)graphics.init(target.get(),bgA,bgB,cover,width,height,coverDisplayPixels());
  }
  void text(Graphics&g,const Layout&l,float x,float y,D2D1_COLOR_F color,float alpha=1){if(!l.value)return;g.brush->SetColor(color);g.brush->SetOpacity(alpha);g.target->DrawTextLayout(D2D1::Point2F(x,y),l.value.get(),g.brush.get(),D2D1_DRAW_TEXT_OPTIONS_NONE);g.brush->SetOpacity(1);}
  float rowWidth(const LyricGroup&g)const{return g.content->glyphs.empty()?g.content->main.width:g.content->glyphs.back().x+g.content->glyphs.back().layout.width;}
@@ -1191,10 +1364,13 @@ class App {
  void drawGroup(Graphics&g,const LyricGroup&r,int id,double time){double now=motionNow();drawGroupAt(g,r,id,time,now,true);drawGroupAt(g,r,id,time,now);}
  bool backgroundPlaying()const{return renderVisible&&background.mode>0&&background.animated&&playing&&valid;}
  bool backgroundAnimating()const{return !resizing&&backgroundPlaying();}
+ bool backgroundCoverFading(double wall)const{
+  return renderVisible&&!resizing&&background.mode==SoftLightBackgroundMode&&fluid.softLightCoverFading(backgroundClock.time(wall));
+ }
  Json backgroundState()const{Json j=Json::obj();j["mode"]=background.mode;j["animated"]=background.animated;j["speed"]=background.speed;j["fps"]=background.fps;return j;}
  bool readBackground(const Json&m){
   auto next=background;
-  if(m["mode"].kind==Json::Number)next.mode=int(clamp(m["mode"].n(),0,3));
+  if(m["mode"].kind==Json::Number)next.mode=int(clamp(m["mode"].n(),0,SoftLightBackgroundMode));
   if(m["animated"].kind==Json::Bool)next.animated=m["animated"].b();
   if(m["speed"].kind==Json::Number)next.speed=clamp(m["speed"].n(),.25,3);
   if(m["fps"].kind==Json::Number)next.fps=backgroundFrameRate(int(m["fps"].n()));
@@ -1229,8 +1405,32 @@ class App {
   for(const auto&item:groups)if(groupVisible(item.second,now,item.first,time))drawGroupAt(g,item.second,item.first,time,now);
  }
  void drawLyrics(Graphics&g,double time){double now=motionNow();drawLyricGlowsAt(g,time,now);drawLyricsAt(g,time,now);}
+ void drawMeta(Graphics&g,float hoverMix)const{
+  if(!metaLayout.value)return;
+  const float metaRight=metaRightFor(hoverMix);
+  const float metaWidth=std::max(1.f,metaRight-textX);
+  const float overflow=metaLayout.width-metaWidth;
+  auto drawText=[&]{
+   g.brush->SetColor(D2D1::ColorF(.87f,.89f,.94f));g.brush->SetOpacity(1.f);
+   g.target->DrawTextLayout(D2D1::Point2F(textX,12.f),metaLayout.value.get(),g.brush.get(),D2D1_DRAW_TEXT_OPTIONS_NONE);
+  };
+  if(overflow<=.5f){drawText();return;}
+  const float maxFade=std::min(16.f,metaWidth*.35f);
+  const float fadeWidth=std::max(1.f,std::min(maxFade,overflow));
+  const D2D1_RECT_F metaRect=D2D1::RectF(textX,8.f,metaRight,viewportTop);
+  if(auto*mask=g.ensureMetaFadeBrush(metaRight-fadeWidth,metaRight)){
+   g.target->PushLayer(D2D1::LayerParameters(metaRect,nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),1.f,mask),nullptr);
+   drawText();
+   g.target->PopLayer();
+  }else{
+   g.target->PushAxisAlignedClip(metaRect,D2D1_ANTIALIAS_MODE_ALIASED);
+   drawText();
+   g.target->PopAxisAlignedClip();
+  }
+ }
  void draw(Graphics&g){
   auto*t=g.target;double time=current()+offset,now=motionNow();
+  const float hoverMix=hoverTrack.value(animationWall());
 
   t->Clear(D2D1::ColorF(0,0));auto card=D2D1::RoundedRect(D2D1::RectF(.5f,.5f,width-.5f,height-.5f),17,17);drawBackground(g,card);g.brush->SetColor(D2D1::ColorF(.62f,.65f,.80f,.65f));t->DrawRoundedRectangle(card,g.brush.get(),1);
   float coverAlpha=(g.cover&&playing)?float(clamp((nowMs()-coverSince)/250,0,1)):1.f;
@@ -1238,7 +1438,8 @@ class App {
    g.brush->SetColor(D2D1::ColorF(.33f,.39f,.51f));
    t->FillRoundedRectangle(D2D1::RoundedRect(artBounds,artRadius,artRadius),g.brush.get());
   }else if(g.coverBrush&&coverAlpha>=.999f&&g.coverOpaque){
-   float side=float(std::min(cover.width,cover.height)),x=(cover.width-side)/2,y=(cover.height-side)/2;
+   const auto sz=g.cover->GetPixelSize();
+   float side=float(std::min(sz.width,sz.height)),x=(float(sz.width)-side)*.5f,y=(float(sz.height)-side)*.5f;
    float scaleArt=artSize/std::max(1.f,side);
    g.coverBrush->SetTransform(D2D1::Matrix3x2F::Translation(-x,-y)*D2D1::Matrix3x2F::Scale(scaleArt,scaleArt)*D2D1::Matrix3x2F::Translation(artBounds.left,artBounds.top));
    t->FillRoundedRectangle(D2D1::RoundedRect(artBounds,artRadius,artRadius),g.coverBrush.get());
@@ -1246,29 +1447,49 @@ class App {
    // One rounded mask for both layers avoids accumulated antialiasing halos.
    t->PushLayer(D2D1::LayerParameters(artBounds,coverClip.get()),nullptr);
    g.brush->SetColor(D2D1::ColorF(.33f,.39f,.51f));t->FillRectangle(artBounds,g.brush.get());
-   float side=float(std::min(cover.width,cover.height)),x=(cover.width-side)/2,y=(cover.height-side)/2;
+   const auto sz=g.cover->GetPixelSize();
+   float side=float(std::min(sz.width,sz.height)),x=(float(sz.width)-side)*.5f,y=(float(sz.height)-side)*.5f;
    t->DrawBitmap(g.cover.get(),artBounds,coverAlpha,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,D2D1::RectF(x,y,x+side,y+side));
    t->PopLayer();
   }
-  text(g,metaLayout,textX,12,D2D1::ColorF(.87f,.89f,.94f));
+  drawMeta(g,hoverMix);
   drawLyricGlowsAt(g,time,now);
   t->PushAxisAlignedClip(D2D1::RectF(textX,viewportTop,width-12,viewportBottom),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   drawLyricsAt(g,time,now);
   t->PopAxisAlignedClip();
-  if(hover&&!through){
-   float y=transport.y;g.brush->SetColor(D2D1::ColorF(.55f,.58f,.69f));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.right,y),g.brush.get(),3);
-   float ratio=float(dragProgress?dragRatio:duration>0?clamp(current()/duration,0,1):0);g.brush->SetColor(D2D1::ColorF(.91f,.93f,.99f));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.left+transport.length()*ratio,y),g.brush.get(),3);t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(transport.left+transport.length()*ratio,y),3,3),g.brush.get());
+  if(hoverMix>.01f){
+   float y=transport.y;g.brush->SetColor(D2D1::ColorF(.55f,.58f,.69f,hoverMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.right,y),g.brush.get(),3);
+   float ratio=float(dragProgress?dragRatio:duration>0?clamp(current()/duration,0,1):0);g.brush->SetColor(D2D1::ColorF(.91f,.93f,.99f,hoverMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.left+transport.length()*ratio,y),g.brush.get(),3);t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(transport.left+transport.length()*ratio,y),3,3),g.brush.get());
    // Transport buttons use vectors, not font glyphs with different baselines.
    float cy=y,previous=transport.previous,next=transport.next,play=transport.play;
-   g.brush->SetColor(D2D1::ColorF(D2D1::ColorF::White));
+   g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));
    t->DrawLine(D2D1::Point2F(previous+3,cy-5),D2D1::Point2F(previous-3,cy),g.brush.get(),2);
    t->DrawLine(D2D1::Point2F(previous-3,cy),D2D1::Point2F(previous+3,cy+5),g.brush.get(),2);
    t->DrawLine(D2D1::Point2F(next-3,cy-5),D2D1::Point2F(next+3,cy),g.brush.get(),2);
    t->DrawLine(D2D1::Point2F(next+3,cy),D2D1::Point2F(next-3,cy+5),g.brush.get(),2);
    if(playing){float halfGap=std::round(2*scale())/scale(),barWidth=std::round(3*scale())/scale(),halfHeight=std::round(7*scale())/scale();t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(play-halfGap-barWidth,cy-halfHeight,play-halfGap,cy+halfHeight),.6f,.6f),g.brush.get());t->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(play+halfGap,cy-halfHeight,play+halfGap+barWidth,cy+halfHeight),.6f,.6f),g.brush.get());}
    else {D2D1_MATRIX_3X2_F transform;t->GetTransform(&transform);t->SetTransform(D2D1::Matrix3x2F::Translation(play,cy)*transform);t->FillGeometry(playGeometry.get(),g.brush.get());t->SetTransform(transform);}
-   g.brush->SetColor(D2D1::ColorF(1,1,1,top?1.f:.4f));float x=width-66;t->DrawLine(D2D1::Point2F(x-3,15),D2D1::Point2F(x+3,15),g.brush.get(),2);t->DrawLine(D2D1::Point2F(x,13),D2D1::Point2F(x,25),g.brush.get(),1.5f);
-   g.brush->SetColor(D2D1::ColorF(1,1,1));x=width-42;t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-4,18,x+4,25),1,1),g.brush.get(),1);t->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,17),3,4),g.brush.get(),1);
+   ensureHeartGeometry();
+   if(heartGeometry){
+    float x=width-106;D2D1_MATRIX_3X2_F transform{};t->GetTransform(&transform);
+    t->SetTransform(D2D1::Matrix3x2F::Translation(x,19.f)*transform);
+    if(liked){g.brush->SetColor(D2D1::ColorF(.95f,.33f,.39f,hoverMix));t->FillGeometry(heartGeometry.get(),g.brush.get());}
+    else{g.brush->SetColor(D2D1::ColorF(1,1,1,(likeAvailable?.92f:.35f)*hoverMix));t->DrawGeometry(heartGeometry.get(),g.brush.get(),1.35f);}
+    t->SetTransform(transform);
+   }
+   g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));
+   {
+    float x=width-84,ry=19.f;
+    t->DrawLine(D2D1::Point2F(x-1.f,ry-4.f),D2D1::Point2F(x-4.5f,ry-4.f),g.brush.get(),1.3f);
+    t->DrawLine(D2D1::Point2F(x-4.5f,ry-4.f),D2D1::Point2F(x-4.5f,ry+4.5f),g.brush.get(),1.3f);
+    t->DrawLine(D2D1::Point2F(x-4.5f,ry+4.5f),D2D1::Point2F(x+4.f,ry+4.5f),g.brush.get(),1.3f);
+    t->DrawLine(D2D1::Point2F(x+4.f,ry+4.5f),D2D1::Point2F(x+4.f,ry+1.f),g.brush.get(),1.3f);
+    t->DrawLine(D2D1::Point2F(x-.5f,ry+.5f),D2D1::Point2F(x+4.2f,ry-4.2f),g.brush.get(),1.35f);
+    t->DrawLine(D2D1::Point2F(x+.8f,ry-4.2f),D2D1::Point2F(x+4.2f,ry-4.2f),g.brush.get(),1.35f);
+    t->DrawLine(D2D1::Point2F(x+4.2f,ry-4.2f),D2D1::Point2F(x+4.2f,ry-.8f),g.brush.get(),1.35f);
+   }
+   g.brush->SetColor(D2D1::ColorF(1,1,1,(top?1.f:.4f)*hoverMix));float x=width-62;t->DrawLine(D2D1::Point2F(x-3,15),D2D1::Point2F(x+3,15),g.brush.get(),2);t->DrawLine(D2D1::Point2F(x,13),D2D1::Point2F(x,25),g.brush.get(),1.5f);
+   g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));x=width-40;t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-4,18,x+4,25),1,1),g.brush.get(),1);t->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,17),3,4),g.brush.get(),1);
    x=width-18;t->DrawLine(D2D1::Point2F(x-3,16),D2D1::Point2F(x+3,22),g.brush.get(),1.5f);t->DrawLine(D2D1::Point2F(x+3,16),D2D1::Point2F(x-3,22),g.brush.get(),1.5f);
   }
   g.brush->SetColor(D2D1::ColorF(1,1,1,.2f));t->DrawLine(D2D1::Point2F(width-12,height-3),D2D1::Point2F(width-3,height-12),g.brush.get(),1);
@@ -1289,8 +1510,12 @@ class App {
    if(hasLongNoteGlow(g,item.first,time))active=true;
    if(canScroll(item.first)&&((g.content->glyphs.empty()&&rowWidth(g)*g.zoom.value(motionNow())>width-textX-12)||(g.translated&&g.content->subtitle.width*g.zoom.value(motionNow())>width-textX-12))){double begin=line.time+900,end=begin+std::max(1200.,(line.duration>0?line.duration:4000)-1600);if(time<begin)next=std::min(next,begin-time);else if(time<end)active=true;}
   }
-  bool flying=!flight.rows.empty(),coverAnimating=coverSince>=0&&nowMs()-coverSince<250;active=active||coverAnimating||flying;
-  bool backgroundActive=backgroundAnimating();bool run=flying||manualTransition||(playing&&valid&&((!untimed&&!lines.empty())||hover||coverAnimating||backgroundActive));double wanted=active?1000./(fps==60?60:30):std::max(1.,next);if(backgroundActive)wanted=std::min(wanted,1000./background.fps);
+  const bool hoverAnimating=hoverTrack.active(animationWall());
+  bool flying=!flight.rows.empty(),coverAnimating=coverSince>=0&&nowMs()-coverSince<250;active=active||coverAnimating||flying||hoverAnimating;
+  const bool backgroundActive=backgroundAnimating(),backgroundFade=backgroundCoverFading(animationWall());
+  bool run=flying||manualTransition||backgroundFade||hoverAnimating||(playing&&valid&&((!untimed&&!lines.empty())||hover||coverAnimating||backgroundActive));
+  double wanted=active?1000./(fps==60?60:30):std::max(1.,next);
+  if(backgroundActive||backgroundFade)wanted=std::min(wanted,1000./background.fps);
   if(!run){stopFrames();return;}
   if(frameTimer&&(!systemMoving||modalFrames.active())){
    bool same=frameRunning&&std::abs(framePeriod-wanted)<.001;if(same&&frameArmed)return;
@@ -1302,6 +1527,7 @@ class App {
   UINT period=UINT(std::ceil(wanted));if(!frameRunning||period!=intervalMs){KillTimer(hwnd,1);SetTimer(hwnd,1,period,nullptr);}intervalMs=period;framePeriod=wanted;frameRunning=true;
  }
  void update(){
+  syncHoverTransition(false);
   if(valid)hasClock=true;
   if(!renderVisible||(!valid&&!untimed))manualTransition=manualLayoutPending=false;
   // Browse animation can run while paused; the playback and background clocks stay separate.
@@ -1312,7 +1538,9 @@ class App {
    }
    stopBrowsing(animateReturn);
   }
-  motion.setRunning(renderVisible&&((valid&&!untimed&&playing)||manualTransition),animationWall());backgroundClock.update(backgroundAnimating(),background.speed,animationWall());
+  const double backgroundWall=animationWall();
+  motion.setRunning(renderVisible&&((valid&&!untimed&&playing)||manualTransition),backgroundWall);
+  backgroundClock.update(backgroundAnimating(),background.speed,backgroundWall,backgroundCoverFading(backgroundWall));
   if(!renderVisible){stopFrames();return;}
   if(!valid&&!flight.rows.empty()){flight=LyricFlight();layoutDirty=true;}
   if(browseIndex>=0){int normalized=browseFocus(browseIndex);if(normalized<0)stopBrowsing();else if(normalized!=browseIndex){browseIndex=normalized;layoutDirty=true;}}
@@ -1374,23 +1602,26 @@ class App {
   if(capturePath.empty())return;try{
    Com<IWICBitmap> bitmap;check(imaging->CreateBitmap(UINT(width*scale()),UINT(height*scale()),GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,bitmap.put()));
    Com<ID2D1RenderTarget> offscreen;check(factory->CreateWicBitmapRenderTarget(bitmap.get(),D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),dpi,dpi),offscreen.put()));
-   Graphics g;g.init(offscreen.get(),bgA,bgB,cover,width,height);offscreen->BeginDraw();draw(g);check(offscreen->EndDraw());
+   Graphics g;g.init(offscreen.get(),bgA,bgB,cover,width,height,coverDisplayPixels());offscreen->BeginDraw();draw(g);check(offscreen->EndDraw());
    Com<IWICStream> stream;check(imaging->CreateStream(stream.put()));check(stream->InitializeFromFilename(capturePath.c_str(),GENERIC_WRITE));Com<IWICBitmapEncoder> encoder;check(imaging->CreateEncoder(GUID_ContainerFormatPng,nullptr,encoder.put()));check(encoder->Initialize(stream.get(),WICBitmapEncoderNoCache));
    Com<IWICBitmapFrameEncode> frame;check(encoder->CreateNewFrame(frame.put(),nullptr));check(frame->Initialize(nullptr));check(frame->SetSize(UINT(width*scale()),UINT(height*scale())));WICPixelFormatGUID format=GUID_WICPixelFormat32bppBGRA;check(frame->SetPixelFormat(&format));Com<IWICFormatConverter> converter;check(imaging->CreateFormatConverter(converter.put()));check(converter->Initialize(bitmap.get(),format,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));check(frame->WriteSource(converter.get(),nullptr));check(frame->Commit());check(encoder->Commit());
   }catch(...){error="capture-failed";}
  }
  Json state(const std::string&type,bool accepted=true){
   Json j=Json::obj();j["type"]=type;j["accepted"]=accepted;j["songId"]=songId;j["lyricCount"]=int(lines.size());j["lyricStatus"]=lyricMode;j["hasClock"]=hasClock;j["revision"]=revision;j["positionMs"]=current();j["playing"]=playing;j["clockValid"]=valid;j["seekPending"]=seekPending;j["seekRequest"]=double(seekRequest);j["error"]=error;j["connectionStale"]=connectionStale;j["ownerMonitored"]=ownerProcess.monitored();
-  j["backgroundBackend"]=fluid.backend();j["backgroundGpuReady"]=fluid.gpuReady();if(!fluid.gpuError.empty())j["backgroundGpuError"]=fluid.gpuError;
+  const bool softLight=background.mode==SoftLightBackgroundMode;
+  j["backgroundBackend"]=fluid.backend(background.mode);j["backgroundGpuReady"]=!softLight&&fluid.gpuReady();
+  if(!softLight&&!fluid.gpuError.empty())j["backgroundGpuError"]=fluid.gpuError;
   if(type=="background-state")j["background"]=backgroundState();
   else if(type=="window-state"){j["translation"]=translation;j["top"]=top;j["fps"]=fps;}
   return j;
  }
  Json diagnostics(const std::string&type,bool accepted=true){Json j=state(type,accepted);j["currentLineIndex"]=index;j["index"]=index;j["frameRunning"]=frameRunning;j["intervalMs"]=int(intervalMs);j["renderCalls"]=double(renderCalls);j["lineBuildCalls"]=double(lineBuildCalls);j["backend"]="Direct2D/DirectWrite";j["hardware"]=hardware;j["renderVisible"]=renderVisible;j["through"]=through;j["top"]=top;j["windowTopmost"]=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;j["windowNoActivate"]=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_NOACTIVATE)!=0;j["fps"]=fps;j["fontSize"]=currentFontSize;j["systemMoving"]=systemMoving;j["frameScheduler"]=frameTimer&&(!systemMoving||modalFrames.active())?(systemMoving?"waitable-posted":"waitable-deadline"):"window-timer";j["coverLoaded"]=!cover.pixels.empty();j["dpi"]=double(dpi);j["coverLeftPx"]=std::round(artBounds.left*scale());j["coverTopPx"]=std::round(artBounds.top*scale());j["coverSidePx"]=std::round(artSize*scale());j["coverRadiusPx"]=std::round(artRadius*scale());j["windowHeightPx"]=std::round(height*scale());j["iconBackend"]="vector";j["windowWidthPx"]=std::round(width*scale());j["barLeftPx"]=transport.left*scale();j["barRightPx"]=transport.right*scale();j["controlYPx"]=transport.y*scale();j["previousPx"]=transport.previous*scale();j["playPx"]=transport.play*scale();j["nextPx"]=transport.next*scale();j["rowStartedMs"]=rowSince;j["focusIndex"]=focusIndex;j["browsing"]=browseIndex>=0;j["browseIndex"]=browseIndex;j["browseRemainingMs"]=browseIndex>=0?std::max(0.,browseUntil-animationWall()):0;j["groupCacheLimit"]=32;j["transitionActive"]=transitionActive;j["transitionProgress"]=unit((motionNow()-rowSince-200)/500);j["transitionMode"]=transitionActive?"group-scroll":"none";j["animationTimeMs"]=motionNow();j["retainedRows"]=int(groups.size());j["layoutChanges"]=double(layoutChanges);j["lookaheadMs"]=stagger?200:0;j["stagger"]=stagger;j["curve"]=lineCurve;j["wordMode"]=wordMode;j["rowTextureBuilds"]=double(graphics.rowTextureBuilds);j["viewportTop"]=viewportTop;j["viewportBottom"]=viewportBottom;j["groupGap"]=GroupGap;j["layoutAnchor"]=layoutAnchor;j["groups"].kind=Json::Array;
   for(const auto&item:groups){const auto&g=item.second;Json v=Json::obj();v["index"]=item.first;v["identity"]=double(g.identity);v["text"]=narrow(g.content->model.text);v["translation"]=g.translated?narrow(g.content->model.translation):"";v["top"]=g.y.value(motionNow());v["target"]=g.y.to;v["startAt"]=g.y.start;v["durationMs"]=g.y.duration;v["height"]=g.renderedHeight(1.f);v["scale"]=g.zoom.value(motionNow());v["scaleTarget"]=g.zoom.to;v["scaleStartAt"]=g.zoom.start;v["scaleDurationMs"]=g.zoom.duration;v["renderedHeight"]=g.renderedHeight(g.zoom.value(motionNow()));v["fontSize"]=currentFontSize*g.zoom.value(motionNow());v["translationFontSize"]=g.translated?translationFontSize*g.zoom.value(motionNow()):0.f;v["rendered"]=groupVisible(g,motionNow());v["mainHeight"]=g.content->mainHeight;v["subOffset"]=g.subtitleOffset(g.zoom.value(motionNow()));v["mainAlpha"]=g.mainAlpha.value(motionNow());v["subAlpha"]=g.subAlpha.value(motionNow());v["active"]=g.active;j["groups"].array.push_back(std::move(v));}
-  j["seekFlight"]=!flight.rows.empty();if(!flight.rows.empty()){j["transitionMode"]="seek-flight";j["transitionActive"]=true;j["transitionProgress"]=unit((animationWall()-flight.started)/(500+(flight.stagger?400:0)));}j["background"]=backgroundState();j["backgroundAnimating"]=backgroundAnimating();j["backgroundFrameBuilds"]=double(fluid.revision);j["backgroundBackend"]=fluid.backend();j["backgroundGpuReady"]=fluid.gpuReady();j["backgroundGpuError"]=fluid.gpuError;j["backgroundTimeMs"]=backgroundClock.time(animationWall());j["first"]=index>=0&&index<int(lines.size())?narrow(lines[index].text):"";j["second"]=index>=0&&index<int(lines.size())?(translation&&!lines[index].translation.empty()?narrow(lines[index].translation):index+1<int(lines.size())?narrow(lines[index+1].text):""):"";return j;}
+   j["seekFlight"]=!flight.rows.empty();if(!flight.rows.empty()){j["transitionMode"]="seek-flight";j["transitionActive"]=true;j["transitionProgress"]=unit((animationWall()-flight.started)/(500+(flight.stagger?400:0)));}j["background"]=backgroundState();j["backgroundAnimating"]=backgroundAnimating();j["backgroundFrameBuilds"]=double(fluid.revision);if(j["backgroundGpuError"].kind==Json::Null)j["backgroundGpuError"]="";j["backgroundTimeMs"]=backgroundClock.time(animationWall());j["first"]=index>=0&&index<int(lines.size())?narrow(lines[index].text):"";j["second"]=index>=0&&index<int(lines.size())?(translation&&!lines[index].translation.empty()?narrow(lines[index].translation):index+1<int(lines.size())?narrow(lines[index+1].text):""):"";return j;}
  void report(const std::string&type,bool accepted=true,bool detailed=false){if(bridge)bridge->send(detailed?diagnostics(type,accepted):state(type,accepted));}
  void command(const std::string&action,double pos=0){if(!bridge)return;Json j=Json::obj();j["type"]="command";j["action"]=action;j["position"]=pos;if(action=="seek"){j["requestId"]=double(seekRequest);j["songId"]=songId;}bridge->send(j);}
+ void focusMainWindow(){if(!ownerProcess.focusMainWindow(hwnd))command("focusMain");}
  void cancelSeek(){seekPending=false;seekRequest=0;KillTimer(hwnd,3);}
  void requestSeek(double target){
   if(!bridge)return;
@@ -1433,7 +1664,14 @@ class App {
  void loadCover(const std::wstring&url){coverUrl=url;uint64_t epoch=++coverEpoch;if(!coverQueue)return;
   {std::lock_guard<std::mutex> lock(coverQueue->mutex);coverQueue->url=url;coverQueue->epoch=epoch;coverQueue->pending=true;coverQueue->ready.reset();}coverQueue->changed.notify_one();
  }
- void onCover(std::unique_ptr<CoverData> data){if(data->epoch!=coverEpoch||closing)return;if(data->status==CoverStatus::TransientError)coverUrl.clear();cover=std::move(*data);fluid.setCover(cover.pixels,cover.width,cover.height,backgroundClock.time(animationWall()),!backgroundPlaying());coverSince=cover.pixels.empty()?-1000:nowMs();if(!cover.pixels.empty()){uint64_t r=0,g=0,b=0;for(size_t i=0;i<cover.pixels.size();i+=4){b+=cover.pixels[i];g+=cover.pixels[i+1];r+=cover.pixels[i+2];}float count=float(cover.pixels.size()/4);bgA=D2D1::ColorF((r/count*.3f+15)/255,(g/count*.3f+15)/255,(b/count*.3f+22)/255);bgB=D2D1::ColorF(std::min(100/255.f,bgA.r+24/255.f),std::min(100/255.f,bgA.g+17/255.f),std::min(120/255.f,bgA.b+30/255.f));}if(graphics.target){try{graphics.updateCover(cover);graphics.updateGradient(bgA,bgB,width,height);}catch(...){graphics.clear();}}update();}
+ void onCover(std::unique_ptr<CoverData> data){
+  if(data->epoch!=coverEpoch||closing)return;
+  if(data->status==CoverStatus::TransientError)coverUrl.clear();
+  cover=std::move(*data);
+  fluid.setCover(cover.pixels,cover.width,cover.height,backgroundClock.time(animationWall()),
+                 !backgroundPlaying(),background.mode==SoftLightBackgroundMode);
+  coverSince=cover.pixels.empty()?-1000:nowMs();if(!cover.pixels.empty()){uint64_t r=0,g=0,b=0;for(size_t i=0;i<cover.pixels.size();i+=4){b+=cover.pixels[i];g+=cover.pixels[i+1];r+=cover.pixels[i+2];}float count=float(cover.pixels.size()/4);bgA=D2D1::ColorF((r/count*.3f+15)/255,(g/count*.3f+15)/255,(b/count*.3f+22)/255);bgB=D2D1::ColorF(std::min(100/255.f,bgA.r+24/255.f),std::min(100/255.f,bgA.g+17/255.f),std::min(120/255.f,bgA.b+30/255.f));}if(graphics.target){try{graphics.updateCover(cover,coverDisplayPixels());graphics.updateGradient(bgA,bgB,width,height);}catch(...){graphics.clear();}}update();
+ }
  void freezeConnection(){
   if(connectionStale)return;
   position=current();anchor=nowMs();playing=false;connectionStale=true;
@@ -1445,12 +1683,21 @@ class App {
   else if(type=="ping"){if(connectionStale||error=="disconnected"){connectionStale=false;if(error=="disconnected")error.clear();update();}}
   else if(type=="track"){
    auto id=m["id"].s();
+   const auto nextTitle=widen(m["title"].s()),nextArtist=widen(m["artist"].s());
+   const bool metaChanged=id!=songId||nextTitle!=title||nextArtist!=artist;
    if(id!=songId){
     KillTimer(hwnd,LayoutWarmupTimer);nextLayoutToWarm=0;
     flight=LyricFlight();stopBrowsing();songId=id;groups.clear();lyricLayouts.clear();graphics.clearRowTextures();
-    focusIndex=-999;layoutDirty=true;snapRow=true;cancelSeek();lines.clear();nextVocalTimes.clear();lyricMode="waiting";untimed=false;hasClock=false;updatePlaceholders();index=-999;position=0;revision=0;valid=false;error.clear();
+    focusIndex=-999;layoutDirty=true;snapRow=true;cancelSeek();lines.clear();nextVocalTimes.clear();lyricMode="waiting";untimed=false;hasClock=false;updatePlaceholders();index=-999;position=0;revision=0;valid=false;liked=false;likeAvailable=false;error.clear();
    }
-   title=widen(m["title"].s());artist=widen(m["artist"].s());duration=std::max(0.,m["duration"].n());rebuildMeta();auto cover=widen(m["cover"].s());if(cover!=coverUrl)loadCover(cover);update();
+   title=nextTitle;artist=nextArtist;duration=std::max(0.,m["duration"].n());
+   if(metaChanged)rebuildMeta();
+   auto cover=widen(m["cover"].s());if(cover!=coverUrl)loadCover(cover);update();
+  }
+  else if(type=="like"){
+   if(m["songId"].kind==Json::String&&!m["songId"].s().empty()&&m["songId"].s()!=songId)return;
+   const bool nextLiked=m["liked"].b(),nextAvail=m["available"].b();
+   if(nextLiked!=liked||nextAvail!=likeAvailable){liked=nextLiked;likeAvailable=nextAvail;update();}
   }
   else if(type=="lyrics"){
    if(m["songId"].s()!=songId){error="song-mismatch";report("lyrics-ack",false);return;}
@@ -1531,6 +1778,7 @@ class App {
    if(m["through"].kind==Json::Bool)setThrough(m["through"].b());
    if(m["fps"].kind==Json::Number)fps=m["fps"].n()==60?60:30;
    if(m["top"].kind==Json::Bool)setTop(m["top"].b());
+   syncHoverTransition(true);
    update();report("test-settings-ack",true,true);
   }
  }
@@ -1551,7 +1799,7 @@ class App {
   if(!IsIconic(hwnd)){if(!GetWindowRect(hwnd,&rect))return;}
   else if(hasNormalRect){rect=normalWindowRect;rectScale=normalWindowScale;}
   else{float s=positionInPixels?1.f:rectScale;rect={int(std::lround(savedX*s)),int(std::lround(savedY*s)),0,0};rect.right=rect.left+int(std::lround(savedWidth*rectScale));rect.bottom=rect.top+int(std::lround(savedHeight*rectScale));}
-  Json j=Json::obj();j["X"]=int(rect.left);j["Y"]=int(rect.top);j["PositionInPixels"]=true;j["Width"]=(rect.right-rect.left)/rectScale;j["Height"]=(rect.bottom-rect.top)/rectScale;j["Top"]=top;j["Translation"]=translation;j["Fps"]=fps;j["FontSize"]=currentFontSize;j["Background"]=backgroundState();
+   Json j=Json::obj();j["X"]=int(rect.left);j["Y"]=int(rect.top);j["PositionInPixels"]=true;j["Width"]=(rect.right-rect.left)/rectScale;j["Height"]=(rect.bottom-rect.top)/rectScale;j["Top"]=top;j["Translation"]=translation;j["Fps"]=fps;j["FontSize"]=currentFontSize;j["Background"]=backgroundState();j["BackgroundRenderer"]=SoftLightBackgroundRevision;
   try{
    auto path=std::filesystem::path(settingsPath);std::filesystem::create_directories(path.parent_path());
    auto tmp=path;tmp+=L".tmp."+std::to_wstring(GetCurrentProcessId());
@@ -1566,6 +1814,7 @@ class App {
  void finishMenu(int choice){
   if(closing)return;
   if(choice==6){DestroyWindow(hwnd);return;}
+  if(choice==7){focusMainWindow();return;}
   bool persist=false;
   switch(choice){
    case 1:translation=!translation;layoutDirty=true;persist=true;break;
@@ -1582,6 +1831,7 @@ class App {
   AppendMenuW(menu,MF_STRING|(translation?MF_CHECKED:0),1,L"显示翻译");
   AppendMenuW(menu,MF_STRING|(top?MF_CHECKED:0),2,L"置顶");
   AppendMenuW(menu,MF_STRING|(through?MF_CHECKED:0),3,L"鼠标穿透（在插件设置中恢复）");
+  AppendMenuW(menu,MF_STRING,7,L"返回主窗口");
   AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
   AppendMenuW(menu,MF_STRING,6,L"关闭小窗");
   SetForegroundWindow(hwnd);
@@ -1615,8 +1865,9 @@ class App {
    case WM_SETCURSOR:{
     if(LOWORD(lp)==HTCLIENT&&!through){
      POINT pt{};GetCursorPos(&pt);ScreenToClient(hwnd,&pt);float x=pt.x/scale(),y=pt.y/scale();LPCWSTR id=IDC_ARROW;
+     const int tb=hover?toolbarHit(x,y):-1;
      if(x>width-17&&y>height-17)id=IDC_SIZENWSE;
-     else if((hover&&y<32&&x>width-78)||(hover&&y>=transport.y-14&&transport.hit(x,y)!=ControlHit::None))id=IDC_HAND;
+     else if((tb>0||(tb==0&&likeAvailable))||(hover&&y>=transport.y-14&&transport.hit(x,y)!=ControlHit::None))id=IDC_HAND;
      else if(!untimed&&y>=viewportTop&&y<=viewportBottom&&x>=textX&&x<=width-12){
       double now=motionNow();
       for(const auto&item:groups){if(!groupVisible(item.second,now))continue;float top=item.second.y.value(now);if(y>=top-2&&y<=top+item.second.renderedHeight(item.second.zoom.value(now))){id=IDC_HAND;break;}}
@@ -1627,7 +1878,7 @@ class App {
    }
    case WM_MOUSEMOVE:{float x=GET_X_LPARAM(lp)/scale();if(resizing){POINT point;GetCursorPos(&point);int w=int(clamp(resizeSize.cx+point.x-resizeStart.x,360*scale(),900*scale())),h=int(clamp(resizeSize.cy+point.y-resizeStart.y,MinWindowHeight*scale(),240*scale()));if(w!=geometryPixels.cx||h!=geometryPixels.cy)SetWindowPos(hwnd,nullptr,0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);}else if(dragProgress){dragRatio=transport.ratio(x);update();}else if(!hover&&!through&&syncHover())update();return 0;}
    case WM_MOUSELEAVE:if(!dragProgress&&!resizing&&!systemMoving&&hover){hover=false;update();}return 0;
-   case WM_LBUTTONDOWN:{if(through)return 0;float x=GET_X_LPARAM(lp)/scale(),y=GET_Y_LPARAM(lp)/scale();if(x>width-17&&y>height-17){resizing=true;GetCursorPos(&resizeStart);RECT r;GetWindowRect(hwnd,&r);resizeSize={r.right-r.left,r.bottom-r.top};SetCapture(hwnd);update();return 0;}if(hover&&y<32&&x>width-78){int i=int((x-(width-78))/24);if(i==0){const bool previous=top;setTop(!top);if(top!=previous)save();update();report("window-state");}else if(i==1){setThrough(true);update();}else DestroyWindow(hwnd);return 0;}
+   case WM_LBUTTONDOWN:{if(through)return 0;float x=GET_X_LPARAM(lp)/scale(),y=GET_Y_LPARAM(lp)/scale();if(x>width-17&&y>height-17){resizing=true;GetCursorPos(&resizeStart);RECT r;GetWindowRect(hwnd,&r);resizeSize={r.right-r.left,r.bottom-r.top};SetCapture(hwnd);update();return 0;}const int tb=hover?toolbarHit(x,y):-1;if(tb>=0){if(tb==0){if(likeAvailable)command("like");}else if(tb==1){focusMainWindow();}else if(tb==2){const bool previous=top;setTop(!top);if(top!=previous)save();update();report("window-state");}else if(tb==3){setThrough(true);update();}else DestroyWindow(hwnd);return 0;}
     const auto hit=hover?transport.hit(x,y):ControlHit::None;
     if(hit!=ControlHit::None){
      switch(hit){
@@ -1639,7 +1890,7 @@ class App {
     if(!untimed&&y>=viewportTop&&y<=viewportBottom&&x>=textX&&x<=width-12){for(const auto&item:groups){if(!groupVisible(item.second,motionNow()))continue;float top=item.second.y.value(motionNow());if(y>=top-2&&y<=top+item.second.renderedHeight(item.second.zoom.value(motionNow()))){requestSeek(std::max(0.,item.second.content->model.time-offset));update();break;}}}return 0;}
    case WM_LBUTTONUP:if(dragProgress){requestSeek(duration*dragRatio);dragProgress=false;ReleaseCapture();update();}if(resizing)ReleaseCapture();return 0;
    case WM_LBUTTONDBLCLK:if(GET_X_LPARAM(lp)/scale()<textX)command("play");return 0;
-   case WM_CAPTURECHANGED:{bool sized=resizing;dragProgress=false;resizing=false;syncHover();update();if(sized)save();return 0;}
+   case WM_CAPTURECHANGED:{bool sized=resizing;dragProgress=false;resizing=false;if(sized&&graphics.target&&!cover.pixels.empty()&&graphics.coverTargetSide!=coverDisplayPixels()){try{graphics.updateCover(cover,coverDisplayPixels());}catch(...){graphics.clear();}}syncHover();update();if(sized)save();return 0;}
    case WM_CONTEXTMENU:{POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};if(p.x==-1)GetCursorPos(&p);menu(p);return 0;}
    case WM_ENTERSIZEMOVE:stopFrames();if(frameTimer)WaitForSingleObject(frameTimer,0);systemMoving=true;modalFrames.start(hwnd,frameTimer,FrameReady);update();return 0;
    case WM_EXITSIZEMOVE:systemMoving=false;stopFrames();modalFrames.stop();syncHover();update();save();return 0;
@@ -1651,12 +1902,16 @@ class App {
  public:
  ~App(){stopCoverWorker();}
  App(){settingsPath=env(L"MINILYRICS_SETTINGS");if(settingsPath.empty())settingsPath=env(L"LOCALAPPDATA")+L"\\MiniLyrics\\settings.json";
-  try{std::ifstream f(std::filesystem::path(settingsPath),std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(f)),{});if(bytes.size()>65536)throw std::runtime_error("settings size");auto settings=JsonParser(bytes).parse();savedX=settings["X"].n(80);savedY=settings["Y"].n(80);positionInPixels=settings["PositionInPixels"].b();savedWidth=clamp(settings["Width"].n(360),360,900);savedHeight=clamp(settings["Height"].n(130),MinWindowHeight,240);top=settings["Top"].b(true);translation=settings["Translation"].b(true);fps=settings["Fps"].n(60)==60?60:30;readBackground(settings["Background"]);currentFontSize=float(std::round(clamp(settings["FontSize"].n(::CurrentFontSize),14,36)));contextFontSize=::ContextFontSize*currentFontSize/::CurrentFontSize;translationFontSize=::TranslationFontSize*currentFontSize/::CurrentFontSize;}catch(...){}
+   try{std::ifstream f(std::filesystem::path(settingsPath),std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(f)),{});if(bytes.size()>65536)throw std::runtime_error("settings size");auto settings=JsonParser(bytes).parse();savedX=settings["X"].n(80);savedY=settings["Y"].n(80);positionInPixels=settings["PositionInPixels"].b();savedWidth=clamp(settings["Width"].n(360),360,900);savedHeight=clamp(settings["Height"].n(130),MinWindowHeight,240);top=settings["Top"].b(true);translation=settings["Translation"].b(true);fps=settings["Fps"].n(60)==60?60:30;
+    readBackground(settings["Background"]);
+    if(settings["BackgroundRenderer"].s()!=SoftLightBackgroundRevision){background.mode=SoftLightBackgroundMode;background.animated=true;}
+    currentFontSize=float(std::round(clamp(settings["FontSize"].n(::CurrentFontSize),14,36)));contextFontSize=::ContextFontSize*currentFontSize/::CurrentFontSize;translationFontSize=::TranslationFontSize*currentFontSize/::CurrentFontSize;}catch(...){}
  }
  int run(HINSTANCE instance,int port,const std::string&token,const std::wstring&captureFile,bool demoMode){
   capturePath=captureFile;demo=demoMode;if(!demo)ownerProcess.capture();check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory.put()));check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(textFactory.put())));check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(imaging.put())));
-  makeFormat(mainFormat,currentFontSize,DWRITE_FONT_WEIGHT_SEMI_BOLD);makeFormat(secondaryFormat,translationFontSize,DWRITE_FONT_WEIGHT_NORMAL);makeFormat(metaFormat,11.5,DWRITE_FONT_WEIGHT_NORMAL);mainRowHeight=layout(L"Ag",mainFormat.get()).height;updatePlaceholders();
+  makeFormat(mainFormat,currentFontSize,DWRITE_FONT_WEIGHT_SEMI_BOLD);makeFormat(secondaryFormat,translationFontSize,DWRITE_FONT_WEIGHT_NORMAL);makeFormat(metaFormat,11.5,DWRITE_FONT_WEIGHT_NORMAL);mainRowHeight=layout(L"Ag",mainFormat.get()).height;rebuildMeta();updatePlaceholders();
   check(factory->CreatePathGeometry(playGeometry.put()));Com<ID2D1GeometrySink> sink;check(playGeometry->Open(sink.put()));sink->BeginFigure(D2D1::Point2F(-5,-7),D2D1_FIGURE_BEGIN_FILLED);sink->AddLine(D2D1::Point2F(-5,7));sink->AddLine(D2D1::Point2F(6,0));sink->EndFigure(D2D1_FIGURE_END_CLOSED);check(sink->Close());
+  ensureHeartGeometry();
   frameTimer=CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_MODIFY_STATE|SYNCHRONIZE);if(!frameTimer)frameTimer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
   WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);cls.style=CS_DBLCLKS;cls.lpfnWndProc=procedure;cls.hInstance=instance;cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.lpszClassName=L"MiniLyrics.Direct2D";RegisterClassExW(&cls);
   auto getSystemDpi=reinterpret_cast<UINT(WINAPI*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForSystem")));if(getSystemDpi)dpi=float(getSystemDpi());

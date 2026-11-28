@@ -367,7 +367,7 @@ struct NativeTest {
   Fixture f;auto&a=f.a;f.lines();f.layout(4,4);
   a.cover.width=a.cover.height=2;a.cover.pixels=red;a.fluid.setCover(red,2,2,0,true);a.fluid.prepare(s,0,0);auto retained=a.fluid.pixels;a.loadCover(L"https://example.invalid/pending");a.fluid.prepare(s,0,0);require(a.fluid.pixels==retained&&a.cover.pixels==red,"pending download retains artwork and background");
   auto stale=std::make_unique<CoverData>();stale->epoch=a.coverEpoch-1;stale->width=stale->height=2;stale->pixels=blue;a.onCover(std::move(stale));require(a.cover.pixels==red,"late cover result cannot replace current artwork");
-  for(int mode:{1,2,3})for(int fps:{10,15,30,45,60}){Json options=Json::obj();options["mode"]=mode;options["fps"]=fps;options["animated"]=true;a.readBackground(options);f.interval(21000);expectNear(a.framePeriod,1000./fps,"background uses selected independent frame rate");}
+  for(int mode:{1,2,3,4})for(int fps:{10,15,30,45,60}){Json options=Json::obj();options["mode"]=mode;options["fps"]=fps;options["animated"]=true;a.readBackground(options);f.interval(21000);expectNear(a.framePeriod,1000./fps,"background uses selected independent frame rate");}
   a.background.animated=false;expectNear(f.interval(21000),200,"static fluid does not force background frames");a.background.mode=0;a.background.animated=true;expectNear(f.interval(21000),200,"gradient preserves idle scheduling");
   f.layout(10);a.background.mode=1;a.playing=false;a.update();require(!a.frameRunning,"paused background stops scheduling");a.playing=true;a.valid=false;a.update();require(!a.frameRunning,"stalled playback freezes background");
   a.valid=true;a.lines.clear();a.groups.clear();a.index=-1;a.focusIndex=-1;a.background.fps=15;f.interval(0);expectNear(a.framePeriod,1000./15,"fluid still animates when a playing track has no lyrics");
@@ -379,8 +379,169 @@ struct NativeTest {
   a.fluid.setPalette(defaultBackgroundPalette());Surface surface;surface.g.init(surface.target.get(),a.bgA,a.bgB,CoverData(),600,160);a.width=600;a.height=160;a.testWallMs=1000;a.backgroundClock=BackgroundClock();a.backgroundClock.update(true,1,1000);
   auto frame=[&](){surface.target->BeginDraw();surface.target->Clear(D2D1::ColorF(D2D1::ColorF::Black));a.drawBackground(surface.g,D2D1::RoundedRect(D2D1::RectF(.5f,.5f,599.5f,159.5f),17,17));check(surface.target->EndDraw());GdiFlush();return std::vector<BYTE>(surface.pixels,surface.pixels+Surface::width*Surface::height*4);};
   std::vector<BYTE>previous;
-  for(int mode:{0,1,2,3}){Json options=Json::obj();options["mode"]=mode;a.readBackground(options);auto image=frame();if(!previous.empty())require(image!=previous,"each mode changes actual background pixels");previous=image;if(!directory.empty())surface.save(directory/("background-mode-"+std::to_string(mode)+".bmp"));}
+  for(int mode:{0,1,2,3,4}){Json options=Json::obj();options["mode"]=mode;a.readBackground(options);auto image=frame();if(!previous.empty())require(image!=previous,"each mode changes actual background pixels");previous=image;if(!directory.empty())surface.save(directory/("background-mode-"+std::to_string(mode)+".bmp"));}
   a.background.mode=1;a.fluid.invalidate();auto initial=frame();a.testWallMs=3000;auto moving=frame();require(initial!=moving,"native dynamic rendering changes pixels");a.backgroundClock.update(false,1,3000);auto frozen=frame();revision=a.fluid.revision;a.testWallMs=8000;require(frame()==frozen&&a.fluid.revision==revision,"paused render is pixel-identical without texture rebuild");
+ }
+ static void softLightBackground(const std::filesystem::path&directory){
+  Fixture fixture;auto&app=fixture.a;app.background={};
+  require(app.background==BackgroundSettings{4,true,1,60},"new native background defaults to animated soft light");
+  constexpr unsigned width=360,height=130,side=256;
+  std::vector<BYTE> red(side*side*4);
+  for(size_t i=0;i<red.size();i+=4){red[i]=24;red[i+1]=20;red[i+2]=230;red[i+3]=255;}
+  auto cover=red;
+  for(unsigned y=126;y<130;++y)for(unsigned x=126;x<130;++x){
+   const size_t i=(y*side+x)*4;cover[i]=244;cover[i+1]=218;cover[i+2]=23;
+  }
+  constexpr auto total=width*height;
+  struct Metrics {unsigned accent=0,dominant=0;int darkest=255,lightest=0;double contrast=21;};
+  std::array<double,256> linear{};
+  for(size_t i=0;i<linear.size();++i){const double v=i/255.;linear[i]=v<=.04045?v/12.92:std::pow((v+.055)/1.055,2.4);}
+  const auto measure=[&](const std::vector<BYTE>&pixels){
+   Metrics result;
+   for(size_t i=0;i<pixels.size();i+=4){
+    const int b=pixels[i],g=pixels[i+1],r=pixels[i+2],light=(3*r+6*g+b)/10;
+    result.accent+=b-r>=10;result.dominant+=r-b>=10;
+    result.darkest=std::min(result.darkest,light);result.lightest=std::max(result.lightest,light);
+    const double luma=.2126*linear[r]+.7152*linear[g]+.0722*linear[b];
+    result.contrast=std::min(result.contrast,1.05/(luma+.05));
+   }
+   return result;
+  };
+  Surface surface;app.width=width;app.height=height;app.valid=app.playing=true;app.update();
+  surface.g.init(surface.target.get(),app.bgA,app.bgB,CoverData(),width,height);
+  const auto frame=[&](){
+   surface.target->BeginDraw();
+   app.drawBackground(surface.g,D2D1::RoundedRect(D2D1::RectF(0,0,width,height),0,0));
+   check(surface.target->EndDraw());GdiFlush();
+   std::vector<BYTE> pixels;
+   pixels.reserve(total*4);
+   for(unsigned y=0;y<height;++y){
+    auto*row=surface.pixels+size_t(y)*Surface::width*4;pixels.insert(pixels.end(),row,row+width*4);
+   }
+   return pixels;
+  };
+  app.fluid.setCover(red,side,side,0,true);
+  const auto flatRed=frame();
+  require(measure(flatRed).accent<total/100,"a flat red cover does not invent a large cyan accent");
+  app.fluid.setCover(cover,side,side,0,true);
+  auto first=frame();const auto colors=measure(first);
+  if(!directory.empty())surface.save(directory/"soft-light-small-subject-start.bmp");
+  int blueLift=0;
+  for(size_t i=0;i<first.size();i+=4)blueLift=std::max(blueLift,int(first[i])-int(flatRed[i]));
+  require(blueLift>=5&&colors.accent<total/100&&colors.dominant>total*9/10,
+          "a 4x4 accent is visible as a tint without taking over a red background");
+  require(colors.lightest-colors.darkest>=24&&colors.contrast>=5.,"soft light retains visible tonal contrast behind white lyrics");
+  auto revision=app.fluid.revision;app.testWallMs+=1;require(frame()==first&&app.fluid.revision==revision,"repaints within one background frame reuse its dither and pixels");
+  app.testWallMs+=1249;app.update();const auto moving=frame();
+  if(!directory.empty())surface.save(directory/"soft-light-small-subject-moving.bmp");
+  double change=0;
+  for(size_t i=0;i<first.size();++i)if(i%4!=3)change+=std::abs(int(first[i])-int(moving[i]));
+  change/=total*3;
+  require(change>=4.&&measure(moving).dominant>total*9/10,"compact soft light moves while retaining its dominant color");
+  const auto state=app.state("background-state");
+  require(state["backgroundBackend"].s()=="soft-light-cpu"&&!state["backgroundGpuReady"].b(),"mode 4 renders independently of Lyricify");
+  app.playing=false;app.update();const auto frozen=frame();revision=app.fluid.revision;
+  app.testWallMs+=5000;app.update();require(!app.frameRunning&&frame()==frozen&&app.fluid.revision==revision,"pausing freezes mode 4 and its frame cache");
+
+  app.background.fps=15;
+  app.playing=true;app.update();
+  app.receive(JsonParser(R"({"type":"track","id":"new","cover":"https://example.invalid/new-cover"})").parse());
+  const double musicPhase=app.backgroundClock.position(app.animationWall());
+  const auto beforeCover=frame();
+  require(!app.valid&&!app.frameRunning,"a pending new track freezes background motion");
+  auto decoded=std::make_unique<CoverData>();
+  decoded->epoch=app.coverEpoch;decoded->status=CoverStatus::Ok;
+  decoded->width=decoded->height=side;decoded->pixels=red;
+  app.onCover(std::move(decoded));
+  require(app.frameRunning&&!app.backgroundClock.running&&frame()==beforeCover,
+          "a decoded cover arriving before the progress clock starts its fade on the old colors");
+  app.testWallMs+=250;app.update();const auto coverMid=frame();
+  require(coverMid!=beforeCover,"the cover fade advances with no playback clock");
+  expectNear(app.backgroundClock.position(app.animationWall()),musicPhase,"the cover fade does not advance flowing motion");
+  app.receive(JsonParser(R"({"type":"clock","songId":"new","playing":false,"valid":true,"position":0})").parse());
+  require(frame()==coverMid,"the first valid clock does not reset the cover fade");
+  app.setRenderVisible(false);
+  app.testWallMs+=1000;app.setRenderVisible(true);
+  require(frame()==coverMid,"reopening a hidden window resumes the fade from the visible colors");
+  app.testWallMs+=242;app.update();frame();revision=app.fluid.revision;
+  const auto frameBucket=app.fluid.lastBucket;
+  app.testWallMs+=8;app.update();frame();
+  require(app.fluid.lastBucket==frameBucket&&app.fluid.revision==revision+1,"the final palette is painted even in the preceding frame's rate bucket");
+  FluidBackground expected;
+  expected.setCover(red,side,side,0,true);expected.prepare(app.background,0,musicPhase);
+  require(!app.frameRunning&&app.fluid.pixels==expected.pixels,"the paused window settles on the new palette and goes idle");
+  app.background.fps=60;
+
+  FluidBackground blend;const auto options=app.background;
+  blend.setCover(red,side,side,0,true);blend.prepare(options,0,1250);
+  const auto start=blend.pixels;
+  blend.setCover(cover,side,side,0);blend.prepare(options,0,1250);
+  require(blend.pixels==start,"cover crossfade starts at the old palette");
+  blend.prepare(options,250,1250);const auto middle=blend.pixels;
+  require(middle!=start,"cover crossfade exposes an intermediate palette");
+  blend.setCover(red,side,side,250);blend.prepare(options,250,1250);
+  require(blend.pixels==middle,"a cover switch during a fade starts from the visible palette");
+  blend.prepare(options,750,1250);require(blend.pixels==start,"rapid cover switch reaches the newest palette");
+
+  auto texturedRed=red;
+  for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x){
+   const size_t i=(y*side+x)*4;
+   const int grain=int((x*39+y*61)%23)-11;
+   const int shade=(int(x)-int(y))/16+grain;
+   const bool paleDetail=x>=110&&x<146&&y>=103&&y<153;
+   texturedRed[i+2]=BYTE((paleDetail?217:168)+shade);
+   texturedRed[i+1]=BYTE((paleDetail?195:74)+shade);
+   texturedRed[i]=BYTE((paleDetail?188:72)+shade);
+  }
+  FluidBackground warm;
+  warm.setCover(texturedRed,side,side,0,true);
+  for(double phase:{0.,1250.,4000.,8000.}){
+   warm.prepare(options,phase,phase);
+   unsigned warmArea=0,lyricArea=0;
+   for(unsigned y=0;y<FluidBackground::height;++y)for(unsigned x=FluidBackground::width/2;x<FluidBackground::width;++x){
+    const size_t i=(size_t(y)*FluidBackground::width+x)*4;
+    const int r=warm.pixels[i+2],g=warm.pixels[i+1],b=warm.pixels[i];
+    warmArea+=r>=100&&r-std::max(g,b)>=30;++lyricArea;
+   }
+   require(warmArea>lyricArea*4/5,"the lyric area stays visibly brick red despite pale cover details");
+   require(measure(warm.pixels).contrast>=5.,"brighter red still leaves contrast for white lyrics");
+  }
+  warm.setCover(std::vector<BYTE>(16,255),2,2,8000,true);warm.prepare(options,8000,8000);
+  require(measure(warm.pixels).contrast>=5.,"bright neutral artwork also leaves contrast for white lyrics");
+
+  auto grayPurple=red;
+  for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x){
+   const size_t i=(y*side+x)*4;
+   const int shade=45+int((x+y)/5)+int((x*7+y*13)%17);
+   const bool cyanDetail=x>=169&&x<176&&y>=119&&y<126;
+   grayPurple[i+2]=BYTE(cyanDetail?73:shade+6);
+   grayPurple[i+1]=BYTE(cyanDetail?213:shade);
+   grayPurple[i]=BYTE(cyanDetail?230:shade+11);
+  }
+  FluidBackground neutral;
+  neutral.setCover(grayPurple,side,side,0,true);
+  for(double phase:{0.,1250.,4000.,8000.}){
+   neutral.prepare(options,phase,phase);
+   unsigned cyanArea=0;
+   for(size_t i=0;i<neutral.pixels.size();i+=4){
+    const int r=neutral.pixels[i+2],g=neutral.pixels[i+1],b=neutral.pixels[i];
+    cyanArea+=g-r>=12&&b-r>=18;
+   }
+   const auto sample=measure(neutral.pixels);
+   require(cyanArea<neutral.pixels.size()/400&&sample.lightest-sample.darkest>=15&&sample.contrast>=5.,
+           "a tiny cyan detail leaves a low-chroma cover softly gray-purple with readable text");
+  }
+
+  if(!directory.empty()){
+   const auto path=directory/"soft-light-migration.json";
+   {std::ofstream legacy(path);legacy<<R"({"Background":{"mode":3,"animated":false,"speed":2,"fps":15}})";}
+   const auto previous=env(L"MINILYRICS_SETTINGS");
+   SetEnvironmentVariableW(L"MINILYRICS_SETTINGS",path.c_str());
+   App migrated;
+   SetEnvironmentVariableW(L"MINILYRICS_SETTINGS",previous.empty()?nullptr:previous.c_str());
+   require(migrated.background==BackgroundSettings{4,true,2,15},"legacy native settings migrate to animated soft light once and keep speed and rate");
+  }
+  std::cout<<"PASS: soft light small subject, red dominance, white text contrast "<<colors.contrast<<", mean motion "<<change<<", fade and pause\n";
  }
  static void optimizations(const std::filesystem::path&directory){
   Json metrics=Json::obj();
@@ -429,7 +590,7 @@ struct NativeTest {
   ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);require(a.renderVisible&&a.index==21&&a.focusIndex==21,"show restores the current playback row without an old flight");UpdateWindow(a.hwnd);
   ShowWindow(a.hwnd,SW_SHOWMINNOACTIVE);require(!a.renderVisible&&!a.frameRunning,"minimize also stops render scheduling");expectNear(a.width,620,"minimize does not rebuild geometry to an icon-sized window");
   ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);require(a.renderVisible&&!IsIconic(a.hwnd)&&a.index==21,"restore from minimized resumes at the current row");
-  FluidBackground fallback;fallback.failed=true;fallback.gpuError="isolated device failure";BackgroundSettings settings;
+  FluidBackground fallback;fallback.failed=true;fallback.gpuError="isolated device failure";BackgroundSettings settings;settings.mode=1;
   fallback.prepare(settings,0,0);auto first=fallback.pixels;fallback.prepare(settings,1000,1000);
   require(!fallback.gpuReady()&&fallback.gpuError=="isolated device failure"&&fallback.pixels!=first,"known GPU failure uses the persistent CPU fallback");
   auto revision=fallback.revision;require(!fallback.prepare(settings,1000,1000)&&fallback.revision==revision,"fallback also reuses a cached frame");
@@ -441,6 +602,7 @@ struct NativeTest {
   // and actual capture-based live resize with a frozen/resumed background.
   Fixture f;auto&a=f.a;f.lines();f.layout(10);a.background={};
   require(a.background.fps==60,"new background default is 60 FPS");
+  a.background.mode=1; // Keep testing the original GPU resize path.
   FluidBackground cached;
   Json metrics=Json::obj();metrics["rates"].kind=Json::Array;
   for(int rate:{10,15,30,45,60}){
@@ -1472,6 +1634,80 @@ struct NativeTest {
            "swell leaves room for the next word's ink without moving its advance");
   }
   std::cout<<"PASS: bounded glow cache, screen culling, direct sweep and swell, and adjacent word spacing\n";
+  {
+   Fixture f;auto&a=f.a;
+   a.background.mode=0;
+   a.width=360.f;a.height=130.f;a.textX=124.f;a.viewportTop=32.f;
+   a.title=L"Track Title Fit";a.artist=L"Artist Alpha / Beta";
+   a.rebuildMeta();
+   require(a.metaLayout.value&&a.metaLayout.width>0.f,"metadata builds single unbounded layout with double-space separator");
+   require(a.metaLayout.width>a.width-a.textX-App::MetaHoverRightMargin&&a.metaLayout.width<=a.width-a.textX-12.f,
+           "test metadata fits unhovered metaRight but overflows hovered metaRight");
+   a.playing=false;a.hover=false;a.hoverTrack.snap(0.f);a.update();
+   require(!a.frameRunning&&a.hoverTrack.value(a.animationWall())==0.f,"paused unhovered window rests idle at 0");
+   a.hover=true;a.update();
+   require(a.frameRunning,"hovering while paused drives the 180ms width animation");
+   a.testWallMs+=90;a.update();
+   const float midMix=a.hoverTrack.value(a.animationWall());
+   const float midRight=a.metaRightFor(midMix);
+   require(midMix>0.f&&midMix<1.f&&midRight>a.width-App::MetaHoverRightMargin&&midRight<a.width-12.f,
+           "midpoint animates metaRight smoothly between expanded and hovered bounds");
+   a.testWallMs+=110;a.update();
+   expectNear(a.hoverTrack.value(a.animationWall()),1.f,"hover transition settles at 1.0 after 180ms");
+   require(!a.frameRunning,"settled paused hover stops frame scheduling");
+   a.hover=false;a.update();
+   require(a.frameRunning,"unhovering while paused drives the return transition");
+   a.testWallMs+=200;a.update();
+   expectNear(a.hoverTrack.value(a.animationWall()),0.f,"unhover settles back at 0.0");
+   require(!a.frameRunning,"settled unhover sleeps again");
+   Surface surface;
+   surface.target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+   const auto drawOnlyMeta=[&](float mix){
+    surface.target->BeginDraw();surface.target->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+    a.drawMeta(surface.g,mix);
+    check(surface.target->EndDraw());GdiFlush();
+    int maxX=-1;
+    for(int y=8;y<int(a.viewportTop);++y)for(int x=0;x<Surface::width;++x){
+     const size_t idx=(size_t(y)*Surface::width+size_t(x))*4;
+     if(surface.pixels[idx+1]>8)maxX=std::max(maxX,x);
+    }
+    return maxX;
+   };
+   const int expandedRight=drawOnlyMeta(0.f);
+   const int hoveredRight=drawOnlyMeta(1.f);
+   require(expandedRight>int(a.width-App::MetaHoverRightMargin)+5&&expandedRight<=int(a.width-12.f)+1,
+           "unhovered metadata expands smoothly into the right space previously reserved for buttons");
+   require(hoveredRight<=int(a.width-App::MetaHoverRightMargin)+1,
+           "hovered metadata fades and clips cleanly before the top-right action buttons");
+
+   // Verify 5-slot top-right toolbar hit regions and synced like state.
+   require(a.toolbarHit(a.width-106.f,19.f)==0&&a.toolbarHit(a.width-84.f,19.f)==1&&
+           a.toolbarHit(a.width-70.f,19.f)==2&&a.toolbarHit(a.width-40.f,19.f)==3&&
+           a.toolbarHit(a.width-18.f,19.f)==4&&a.toolbarHit(a.width-130.f,19.f)==-1,
+           "five-button top-right toolbar maps like, main-window, pin, lock and close slots cleanly");
+   a.songId="song-1";a.liked=false;a.likeAvailable=false;
+   a.receive(JsonParser(R"({"type":"like","songId":"song-1","liked":true,"available":true})").parse());
+   require(a.liked&&a.likeAvailable,"matching songId updates liked and availability state");
+   a.receive(JsonParser(R"({"type":"like","songId":"other-song","liked":false,"available":false})").parse());
+   require(a.liked&&a.likeAvailable,"mismatched songId like update is ignored");
+   a.hover=true;a.hoverTrack.snap(1.f);a.playing=true;a.transport=transportGeometry(a.width,a.height,a.textX,a.scale());
+   surface.target->GetFactory(a.factory.put());
+   surface.g.updateGradient(a.bgA,a.bgB,a.width,a.height);
+   a.ensureHeartGeometry();require(bool(a.heartGeometry),"heart vector geometry builds cleanly");
+   for(bool isLiked:{false,true}){
+    a.liked=isLiked;
+    surface.target->BeginDraw();a.draw(surface.g);check(surface.target->EndDraw());
+   }
+   a.playing=false;
+   a.receive(JsonParser(R"({"type":"track","id":"song-2","title":"Next","artist":"B"})").parse());
+   require(!a.liked&&!a.likeAvailable,"switching tracks resets liked state until refreshed");
+
+   a.capturePath=L"capture-test.png";
+   a.hover=true;a.hoverTrack.snap(0.f);
+   a.receive(JsonParser(R"({"type":"test-settings","hover":true})").parse());
+   expectNear(a.hoverTrack.value(a.animationWall()),1.f,"test-settings snaps hover transition immediately");
+  }
+  std::cout<<"PASS: dynamic title width animation, layered metadata and soft fade mask\n";
  }
  static void windowSettings(const std::filesystem::path&directory){
   Fixture f;auto&a=f.a;
@@ -1532,7 +1768,8 @@ struct NativeTest {
   lyricStates();browseBoundary();startupPreview();typography();motionGeometry();scheduling();pixels(directory);interludes(directory);browseInterludes(directory);seekFlights(directory);
   modernEffects();
   effects091();
-  if(includeGpu)backgrounds(directory);
+   softLightBackground(directory);
+   if(includeGpu)backgrounds(directory);
    pausedBrowse();viewportRows();fontSizes(directory);windowSettings(directory);cleanup(directory);preludeRows(directory);
   if(includeGpu)movingFrames(directory);
   wordScrolling(directory);

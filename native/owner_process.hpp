@@ -66,4 +66,36 @@ class OwnerProcess {
  }
  bool exited()const{return owner&&WaitForSingleObject(owner,0)==WAIT_OBJECT_0;}
  bool monitored()const{return owner!=nullptr;}
+ DWORD pid()const{return owner?GetProcessId(owner):0;}
+ bool focusMainWindow(HWND excludeWindow=nullptr)const{
+  if(!owner)return false;
+  const DWORD targetPid=GetProcessId(owner);
+  if(!targetPid)return false;
+  struct Search {DWORD pid;HWND exclude;HWND best=nullptr;int bestScore=0;} search{targetPid,excludeWindow};
+  EnumWindows([](HWND candidate,LPARAM lp)->BOOL{
+   auto*s=reinterpret_cast<Search*>(lp);
+   if(!candidate||candidate==s->exclude)return TRUE;
+   DWORD winPid=0;GetWindowThreadProcessId(candidate,&winPid);
+   if(winPid!=s->pid)return TRUE;
+   wchar_t cls[64]{};
+   GetClassNameW(candidate,cls,int(std::size(cls)));
+   const bool orpheus=_wcsicmp(cls,L"OrpheusBrowserHost")==0;
+   const LONG_PTR style=GetWindowLongPtrW(candidate,GWL_STYLE);
+   const LONG_PTR exStyle=GetWindowLongPtrW(candidate,GWL_EXSTYLE);
+   const bool unowned=GetWindow(candidate,GW_OWNER)==nullptr;
+   const bool tool=(exStyle&WS_EX_TOOLWINDOW)!=0;
+   const bool caption=(style&WS_CAPTION)==WS_CAPTION||(style&WS_OVERLAPPEDWINDOW)==WS_OVERLAPPEDWINDOW;
+   if(!orpheus&&(!unowned||tool||!caption))return TRUE;
+   int score=(orpheus?100:0)+(unowned&&!tool?20:0)+(caption?10:0)+(IsWindowVisible(candidate)?5:0);
+   if(score>s->bestScore){s->bestScore=score;s->best=candidate;}
+   return TRUE;
+  },reinterpret_cast<LPARAM>(&search));
+  if(!search.best)return false;
+  AllowSetForegroundWindow(targetPid);
+  if(IsIconic(search.best))ShowWindow(search.best,SW_RESTORE);
+  else if(!IsWindowVisible(search.best))ShowWindow(search.best,SW_SHOW);
+  SetForegroundWindow(search.best);
+  BringWindowToTop(search.best);
+  return true;
+ }
 };

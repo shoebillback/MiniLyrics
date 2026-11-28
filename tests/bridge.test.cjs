@@ -80,3 +80,37 @@ test('out-of-range and string persisted style settings fall back to defaults',()
  const style=f.sent.filter(m=>m.type==='style').at(-1);
  assert.equal(style.curve,0);assert.equal(style.wordMode,0);
 },{config:{lyricCurve:99,lyricWordMode:'1'}}));
+
+test('syncs favorite state and executes like and focusMain commands',async()=>{
+ let favPressed='false',focusCalls=0,clicks=0;
+ const nativeCalls=[];
+ const btn={
+  disabled:false,
+  classList:{contains:()=>false},
+  getAttribute:name=>name==='aria-pressed'?favPressed:name==='aria-label'?(favPressed==='true'?'取消喜欢':'喜欢'):null,
+  querySelector:()=>null,
+  click:()=>{clicks++;favPressed=favPressed==='true'?'false':'true';}
+ };
+ const f=fixture({playbar:{
+  document:{
+   documentElement:null,
+   querySelectorAll:()=>[],
+   querySelector:sel=>sel.includes('tid_redstar_btn')?btn:null
+  },
+  focus:()=>{focusCalls++;}
+ }});
+ f.context.legacyNativeCmder.call=(...args)=>nativeCalls.push(args);
+ try{
+  await f.open();
+  const initialLike=f.sent.filter(m=>m.type==='like').at(-1);
+  assert.deepEqual(initialLike,{type:'like',songId:'local-a',liked:false,available:true});
+  f.command('like');
+  assert.equal(clicks,1);
+  f.advance(150);
+  const updatedLike=f.sent.filter(m=>m.type==='like').at(-1);
+  assert.deepEqual(updatedLike,{type:'like',songId:'local-a',liked:true,available:true});
+  f.command('focusMain');
+  assert.equal(nativeCalls[0][0],'winhelper.showWindow');
+  assert.equal(focusCalls,1);
+ }finally{f.dispose();}
+});

@@ -52,7 +52,9 @@ function coverPng(){const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(1,0);ihdr.wri
   await inspect();releaseCoverBatch();
   for(let i=0;i<50;i++){state=await inspect();if(state.coverLoaded&&paths.at(-1)==='/cover-5.png')break;await delay(100);}
   assert.equal(state.coverLoaded,true);assert.equal(paths.at(-1),'/cover-5.png');assert.ok(paths.length-beforeCovers<=2,'rapid cover changes keep one worker and coalesce pending requests');
-  await request({type:'clock',position:1200,playing:false,valid:true},'host-state');assert.equal((await inspect()).frameRunning,false);
+  await request({type:'clock',position:1200,playing:false,valid:true},'host-state');
+  for(let i=0;i<25;i++){state=await inspect();if(!state.frameRunning)break;await delay(40);}
+  assert.equal(state.frameRunning,false,'paused host sleeps after the cover crossfade settles');
   const captureState=async name=>{send({type:'capture'});await inspect();for(let i=0;i<50&&!fs.existsSync(capture);i++)await delay(100);assert.equal(fs.readFileSync(capture).readUInt32BE(0),0x89504e47);fs.renameSync(capture,path.join(path.dirname(capture),name+'.png'));};
   await request({type:'test-settings',hover:true,width:360,height:110},'test-settings-ack');
   state=await inspect();assert.equal(state.iconBackend,'vector');assert.equal(state.coverTopPx,(state.windowHeightPx-state.coverSidePx)/2);assert.ok(Number.isInteger(state.coverRadiusPx));

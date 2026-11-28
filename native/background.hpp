@@ -1,4 +1,4 @@
-// Native Lyricify-style D3D11 pipeline; bounded CPU color-field fallback.
+// Background settings, timing, and legacy Lyricify rendering.
 // GPL-3.0-or-later.
 #pragma once
 #include <array>
@@ -6,18 +6,23 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "soft_light_background.hpp"
+inline constexpr int SoftLightBackgroundMode=4;
+inline constexpr char SoftLightBackgroundRevision[]="soft-light-v1";
 struct BackgroundSettings {
- int mode=1;bool animated=true;double speed=1;int fps=60;
+ int mode=SoftLightBackgroundMode;bool animated=true;double speed=1;int fps=60;
  bool operator==(const BackgroundSettings&o)const{return mode==o.mode&&animated==o.animated&&speed==o.speed&&fps==o.fps;}
 };
 
 inline int backgroundFrameRate(int value){switch(value){case 10:case 15:case 30:case 45:case 60:return value;default:return 60;}}
 
 struct BackgroundClock {
- double elapsed=0,phase=0,anchor=0,speed=1;bool running=false;
- double time(double wall)const{return elapsed+(running?std::max(0.,wall-anchor):0);}
+ double elapsed=0,phase=0,anchor=0,speed=1;bool running=false,coverRunning=false;
+ double time(double wall)const{return elapsed+((running||coverRunning)?std::max(0.,wall-anchor):0);}
  double position(double wall)const{return phase+(running?std::max(0.,wall-anchor)*speed:0);}
- void update(bool run,double rate,double wall){elapsed=time(wall);phase=position(wall);anchor=wall;running=run;speed=rate;}
+ void update(bool run,double rate,double wall,bool coverRun=false){
+  elapsed=time(wall);phase=position(wall);anchor=wall;running=run;coverRunning=coverRun;speed=rate;
+ }
 };
 struct BackgroundColor {double r,g,b;};
 using BackgroundPalette=std::array<BackgroundColor,4>;
@@ -77,8 +82,10 @@ class FluidBackground {
  friend struct NativeTest;
  std::unique_ptr<lyricify::Renderer>gpu;
  ColorFieldFallback fallback;
+ soft_light::Renderer softLight;
  std::vector<uint8_t>current,previous;
- bool dirty=true,upload=true,failed=false;int lastMode=-1,lastFps=0,gpuRecoveries=0;int64_t lastBucket=-1;
+ bool dirty=true,upload=true,failed=false,lastSoftLightFade=false;
+ int lastMode=-1,lastFps=0,gpuRecoveries=0;int64_t lastBucket=-1;
  double transitionAt=-1000;float viewWidth=360,viewHeight=130;
  float blend(double elapsed)const{return float(std::max(0.,std::min(1.,(elapsed-transitionAt)/500)));}
  void defaultArtwork(const BackgroundPalette&p){current.resize(192*192*4);for(int y=0;y<192;y++)for(int x=0;x<192;x++){int k=(y>=96?2:0)+(x>=96?1:0);auto a=p[k];size_t i=(y*192+x)*4;current[i]=uint8_t(a.b*255);current[i+1]=uint8_t(a.g*255);current[i+2]=uint8_t(a.r*255);current[i+3]=255;}previous=current;upload=true;}
@@ -86,21 +93,34 @@ class FluidBackground {
  static constexpr unsigned width=192,height=72;
  std::vector<uint8_t>pixels;uint64_t revision=0;std::string gpuError;
  FluidBackground(){defaultArtwork(defaultBackgroundPalette());}
- const char*backend()const{return failed?"cpu-color-field-fallback":"d3d11-lyricify";}
+ const char*backend(int mode)const{
+  if(mode==SoftLightBackgroundMode)return "soft-light-cpu";
+  return failed?"cpu-color-field-fallback":"d3d11-lyricify";
+ }
  bool gpuReady()const{return bool(gpu)&&!failed;}
  void invalidate(){dirty=true;fallback.invalidate();}
  void setSize(float w,float h){if(!std::isfinite(w)||!std::isfinite(h)||w<=0||h<=0)return;if(std::abs(w-viewWidth)>.001f||std::abs(h-viewHeight)>.001f){viewWidth=w;viewHeight=h;invalidate();}}
  void setPalette(const BackgroundPalette&p){fallback.setPalette(p);defaultArtwork(p);invalidate();}
- void setCover(const std::vector<uint8_t>&p,unsigned w,unsigned h,double elapsed,bool immediate=false){
+ bool softLightCoverFading(double elapsed)const{return softLight.coverFading(elapsed);}
+ void setCover(const std::vector<uint8_t>&p,unsigned w,unsigned h,double elapsed,bool immediate=false,bool fadeDisplayedSoftLight=false){
   float f=blend(elapsed);if(previous.size()==current.size())for(size_t i=0;i<previous.size();i++)previous[i]=uint8_t(previous[i]+(current[i]-previous[i])*f);else previous=current;
   if(!w||!h||uint64_t(w)*h>p.size()/4){auto source=std::move(previous);defaultArtwork(defaultBackgroundPalette());previous=std::move(source);}
   else{current.resize(192*192*4);unsigned side=std::min(w,h),left=(w-side)/2,top=(h-side)/2;for(unsigned y=0;y<192;y++)for(unsigned x=0;x<192;x++){unsigned sx=left+std::min(side-1,x*side/192),sy=top+std::min(side-1,y*side/192);size_t src=(size_t(sy)*w+sx)*4,dst=(y*192+x)*4;float alpha=p[src+3]/255.f;for(int k=0;k<3;k++)current[dst+k]=uint8_t(std::min(255.f,p[src+k]+(1-alpha)*24));current[dst+3]=255;}}
   transitionAt=immediate?elapsed-500:elapsed;if(immediate)previous=current;
+  const bool fade=fadeDisplayedSoftLight&&lastMode==SoftLightBackgroundMode&&!pixels.empty();
+  softLight.setCover(p,w,h,elapsed,immediate&&!fade);
   fallback.setPalette(coverBackgroundPalette(p,w,h));upload=true;invalidate();
  }
  bool prepare(const BackgroundSettings&s,double elapsed,double position,bool allowAsync=false){
-  if(s.mode<=0||s.mode>3)return false;int64_t bucket=int64_t(std::floor((std::max(0.,elapsed)+.000001)*s.fps/1000));
-  if(!dirty&&lastMode==s.mode&&lastFps==s.fps&&lastBucket==bucket)return false;
+  if(s.mode<=0||s.mode>SoftLightBackgroundMode)return false;int64_t bucket=int64_t(std::floor((std::max(0.,elapsed)+.000001)*s.fps/1000));
+  const bool softLightFade=s.mode==SoftLightBackgroundMode&&softLight.coverFading(elapsed);
+  // Render the final palette even when it lands in the last animation frame's time bucket.
+  if(!dirty&&lastMode==s.mode&&lastFps==s.fps&&lastBucket==bucket&&lastSoftLightFade==softLightFade)return false;
+  if(s.mode==SoftLightBackgroundMode){
+   softLight.draw(width,height,viewWidth,viewHeight,elapsed,position,pixels);
+   dirty=false;lastMode=s.mode;lastFps=s.fps;lastBucket=bucket;lastSoftLightFade=softLightFade;++revision;
+   return true;
+  }
   bool useAsync=allowAsync&&!dirty&&!upload&&lastMode==s.mode&&blend(elapsed)>=1.f&&!pixels.empty();
   bool updated=true;
   if(!failed){
@@ -113,7 +133,7 @@ class FluidBackground {
    }catch(const std::exception&e){failed=true;gpuError=e.what();gpu.reset();}
   }
   if(failed){fallback.prepare(s,elapsed,position);pixels=fallback.pixels;updated=true;}
-  dirty=false;lastMode=s.mode;lastFps=s.fps;lastBucket=bucket;
+  dirty=false;lastMode=s.mode;lastFps=s.fps;lastBucket=bucket;lastSoftLightFade=false;
   if(!updated)return false;
   ++revision;return true;
  }

@@ -9,6 +9,7 @@
   const LYRIC_TIMEOUT_MS=8000,CLIENT_LYRIC_TIMEOUT_MS=1500,LYRIC_RETRY_DELAYS=[1000,2500],LYRIC_CACHE_LIMIT=24;
   const MORE_ICON_SELECTOR='[aria-label="morefunctions"], [aria-label="ellipsis"], [aria-label="更多"]';
   const VOLUME_ICON_SELECTOR='[class*="cmd-icon-volume"], [data-testid*="volume"], [aria-label="音量"]';
+  const FAVORITE_BUTTON_SELECTOR='[data-testid="tid_redstar_btn"], footer [data-testid*="redstar"], footer [aria-label="喜欢"], footer [aria-label="取消喜欢"]';
   const PLAYBAR_CONTROL_SELECTOR='button, [role="button"], .cmd-button';
   const lyricCache=new Map();
   const emptySong=()=>({id:'',ncmId:'',lyricId:'',lyricUserId:'',title:'',artist:'',cover:'',duration:0});
@@ -17,6 +18,7 @@
   let player=null,detachPlayer=null,song=emptySong(),lastSentAt=0;
   const clock={position:0,anchor:performance.now(),playing:false,valid:false,sample:null,playingSince:0};
   let offset=0,hostState=null,confirmedLyricCount=null;
+  let likeState={songId:'',available:false,liked:false},likeObserver=null,likeTarget=null,likeSyncTimers=[];
   let songInfo=null,publishedLyrics=null,lyricRevision=0,lyricTask=null;
   const lyricState={mode:'waiting',error:'',transport:''};
   let pendingSeek=null,lastSeekId=0;
@@ -69,16 +71,17 @@
   let fontSize=21;try{fontSize=normalizeFontSize(plugin.getConfig?.('fontSize',21));}catch{}
   function sendFont(){send({type:'font',size:fontSize});}
   function changeFontSize(value){fontSize=normalizeFontSize(value);saveConfig('fontSize',fontSize);sendFont();}
+  const backgroundRenderer='soft-light-v1';
   function normalizeBackground(value){
     const v=value&&typeof value==='object'?value:{},mode=Number(v.mode),speed=Number(v.speed),fps=Number(v.fps);
-    return {mode:Number.isInteger(mode)&&mode>=0&&mode<=3?mode:1,animated:typeof v.animated==='boolean'?v.animated:true,
+    return {mode:Number.isInteger(mode)&&mode>=0&&mode<=4?mode:4,animated:typeof v.animated==='boolean'?v.animated:true,
       speed:[.5,1,2].includes(speed)?speed:1,fps:[10,15,30,45,60].includes(fps)?fps:60};
   }
   let background;try{
     background=normalizeBackground(plugin.getConfig?.('background',{}));
-    if(plugin.getConfig?.('backgroundRenderer','')!=='lyricify-v1'){
-      background.mode=1;background.animated=true;
-      if(saveConfig('background',{...background}))saveConfig('backgroundRenderer','lyricify-v1');
+    if(plugin.getConfig?.('backgroundRenderer','')!==backgroundRenderer){
+      background.mode=4;background.animated=true;
+      if(saveConfig('background',{...background}))saveConfig('backgroundRenderer',backgroundRenderer);
     }
   }catch{background=normalizeBackground();}
   function sendBackground(){send({type:'background',...background});}
@@ -88,6 +91,53 @@
   const live=()=>clock.position+(clock.playing&&clock.valid?Math.max(0,performance.now()-clock.anchor):0);
   function resetClock(pos=0){
     clock.position=pos;clock.anchor=performance.now();clock.playing=false;clock.valid=false;clock.sample=null;clock.playingSince=0;
+  }
+  function findFavoriteButton(){
+    try{return document.querySelector?.(FAVORITE_BUTTON_SELECTOR)??null;}catch{return null;}
+  }
+  function readLikeState(){
+    if(!song.id)return {available:false,liked:false,button:null};
+    const btn=findFavoriteButton();
+    if(!btn||btn.disabled||btn.getAttribute?.('aria-disabled')==='true')return {available:false,liked:false,button:null};
+    const icon=btn.querySelector?.('[role="img"], svg');
+    const labels=[btn.getAttribute?.('aria-label'),icon?.getAttribute?.('aria-label'),icon?.getAttribute?.('title'),icon?.querySelector?.('title')?.textContent].filter(Boolean).join(' ');
+    const liked=btn.getAttribute?.('aria-pressed')==='true'||!!btn.classList?.contains?.('loved')||/取消(?:喜欢|收藏)|已(?:喜欢|收藏)|liked|unlike/i.test(labels);
+    return {available:true,liked,button:btn};
+  }
+  function clearLikeTimers(){
+    for(const id of likeSyncTimers)clearTimeout(id);
+    likeSyncTimers=[];
+  }
+  function disconnectLikeObserver(){
+    likeObserver?.disconnect();likeObserver=null;likeTarget=null;
+  }
+  function resetLikeState(){
+    clearLikeTimers();disconnectLikeObserver();
+    likeState={songId:'',available:false,liked:false};
+  }
+  function watchLikeButton(btn){
+    if(stopped||!btn||btn===likeTarget||typeof MutationObserver!=='function')return;
+    // Observe the favorite button element only when present so unrelated DOM observers stay untouched.
+    disconnectLikeObserver();
+    let scheduled=false;
+    likeObserver=new MutationObserver(()=>{
+      if(scheduled||socket?.readyState!==1)return;
+      scheduled=true;
+      Promise.resolve().then(()=>{scheduled=false;if(!stopped&&socket?.readyState===1)sendLike();});
+    });
+    try{
+      likeObserver.observe(btn,{attributes:true,subtree:true,attributeFilter:['class','aria-pressed','aria-label','aria-disabled','disabled','title']});
+      likeTarget=btn;
+    }catch{disconnectLikeObserver();}
+  }
+  function sendLike(force=false){
+    if(socket?.readyState!==1)return;
+    const next=readLikeState();
+    if(next.button)watchLikeButton(next.button);
+    else disconnectLikeObserver();
+    if(!force&&likeState.songId===song.id&&likeState.available===next.available&&likeState.liked===next.liked)return;
+    likeState={songId:song.id,available:next.available,liked:next.liked};
+    send({type:'like',songId:song.id,liked:next.liked,available:next.available});
   }
   function sendTrack(){send({type:'track',id:song.id,title:song.title,artist:song.artist,cover:song.cover,duration:song.duration});}
   function sendLyrics(){if(publishedLyrics)send({type:'lyrics',songId:song.id,revision:publishedLyrics.revision,mode:publishedLyrics.mode,lines:publishedLyrics.lines});}
@@ -103,7 +153,7 @@
     lyricState.mode='waiting';lyricState.error='';lyricState.transport='';
   }
   function resetWindowSong(){
-    resetLyrics();songInfo=null;song=emptySong();
+    resetLyrics();resetLikeState();songInfo=null;song=emptySong();
   }
   function cacheLyrics(key,result){
     lyricCache.delete(key);
@@ -203,10 +253,10 @@
     const newTrack=next.id!==song.id,newLyrics=newTrack||next.lyricId!==song.lyricId||next.lyricUserId!==song.lyricUserId;
     if(newTrack){
       finishSeek(pendingSeek,'cancelled',{resetStart:true});lastSeekId=0;playback.reset();
-      resetClock(0);hostState=null;confirmedLyricCount=null;
+      resetClock(0);hostState=null;confirmedLyricCount=null;resetLikeState();
     }
     if(newLyrics)resetLyrics();
-    song=next;sendTrack();
+    song=next;sendTrack();sendLike(true);
     if(newLyrics)loadLyrics(!newTrack);
     return true;
   }
@@ -324,7 +374,20 @@
     if(m.type!=='command')return;
     if(m.action==='seek')return seek(m.position,m.requestId,m.songId);
     if(m.action==='play'){if(player?.togglePlay)player.togglePlay();else player?.[player.getPlaybackStatus?.()==='Playing'?'pause':'play']?.();return;}
-    if(m.action==='previous'||m.action==='next')player?.[m.action]?.();
+    if(m.action==='previous'||m.action==='next'){player?.[m.action]?.();return;}
+    if(m.action==='like'){
+      const btn=findFavoriteButton();
+      if(btn&&!btn.disabled&&btn.getAttribute?.('aria-disabled')!=='true'){
+        btn.click?.();
+        clearLikeTimers();
+        likeSyncTimers.push(setTimeout(()=>sendLike(),120),setTimeout(()=>sendLike(),500));
+      }else sendLike(true);
+      return;
+    }
+    if(m.action==='focusMain'){
+      try{window.legacyNativeCmder?.call?.('winhelper.showWindow',()=>{},['']);}catch{}
+      try{window.focus?.();}catch{}
+    }
   }
   function attachPlayer(){
     if(stopped||!windowSession)return;
@@ -361,7 +424,7 @@
   function tick(){
     if(stopped||socket?.readyState!==1)return;
     try{
-      attachPlayer();sample();
+      attachPlayer();sample();sendLike();
       if(clock.playing&&clock.valid&&!pendingSeek&&!playerTimelineFresh()){
         clock.position=live();clock.anchor=performance.now();clock.valid=false;status='等待 网易云播放器 播放进度';sendClock();
       }
@@ -443,6 +506,7 @@
       else element.after(shortcutButton);
     }
     refreshShortcut();
+    if(socket?.readyState===1)sendLike();
   }
   function watchShortcut(){
     if(stopped||shortcutObserver||!document.documentElement)return;
@@ -508,7 +572,7 @@
   function forgetWindow(){try{window.sessionStorage?.removeItem('MiniLyrics.window');}catch{}}
   function releaseConnection(){
     clearTimeout(timer);timer=null;finishSeek(pendingSeek,'cancelled',{resetStart:true});lastSeekId=0;playback.reset();
-    resetClock(live());hostState=null;confirmedLyricCount=null;lastSentAt=0;
+    resetClock(live());hostState=null;confirmedLyricCount=null;lastSentAt=0;resetLikeState();
     if(stopped||!windowSession){
       detachPlayer?.();detachPlayer=null;player=null;playerAdapter?.dispose();playerAdapter=null;
     }
@@ -547,7 +611,7 @@
     own.failures=0;
     rememberWindow(own);
     if(song.id){
-      sendTrack();
+      sendTrack();sendLike(true);
       if(publishedLyrics)sendLyrics();
       sendClock();
     }
@@ -982,7 +1046,7 @@
     addRow(lyricsSection,'显示翻译',translationInput,{labelFor:translationInput.id});
     addRow(windowSection,'窗口置顶',topInput,{labelFor:topInput.id});
     addRow(windowSection,'小窗帧率',[fpsInput,fpsSeg.group],{labelFor:fpsInput.id});
-    const mode=makeSelect('miniLyrics-background-mode',[[0,'现有渐变'],[1,'Lyricify · 标准'],[2,'Lyricify · 明显流动'],[3,'Lyricify · 暗色']],background.mode);
+    const mode=makeSelect('miniLyrics-background-mode',[[4,'柔光流体'],[0,'现有渐变'],[1,'Lyricify · 标准'],[2,'Lyricify · 明显流动'],[3,'Lyricify · 暗色']],background.mode);
     const animated=makeSwitch('miniLyrics-background-animated',background.animated);
     const speedChoices=[[.5,'慢速'],[1,'标准'],[2,'快速']];
     const speed=makeSelect('miniLyrics-background-speed',speedChoices,background.speed);

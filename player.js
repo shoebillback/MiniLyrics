@@ -88,7 +88,7 @@
       const authorName=Array.isArray(rawArtists)?rawArtists.map(a=>a?.name??'').filter(Boolean).join(' / '):'';
       return {trackId,ncmId:validSongId(online),lyricId,lyricUserId,
         songName:v?.name??p.resourceName??'',authorName,
-        cover:{url:v?.coverUrl??p.resourceCoverUrl??''},duration:Math.max(0,Number(v?.duration??p.curTrack?.duration)||0)};
+        cover:{url:v?(v.coverUrl??''):(p.resourceCoverUrl||p.curTrack?.album?.picUrl||p.curPlaying?.track?.album?.picUrl||'')},duration:Math.max(0,Number(v?.duration??p.curTrack?.duration)||0)};
     };
     function sync(){
       if(disposed||!store)return;

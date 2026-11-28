@@ -149,3 +149,24 @@ test('string precision is preserved for large online IDs and isSeekSessionReady 
   assert.equal(f.api.isSeekSessionReady(),false);
  }finally{f.api.dispose();}
 });
+test('falls back to album picUrl when resourceCoverUrl is empty on non-voice tracks',()=>{
+ const f=fixture();
+ try{
+  f.update({resourceCoverUrl:'',curTrack:{duration:1000,album:{picUrl:'http://p2.music.126.net/from-cur.jpg'}}});
+  assert.equal(f.api.getCurrentSong().cover.url,'http://p2.music.126.net/from-cur.jpg');
+  f.update({resourceCoverUrl:'',curTrack:{duration:1000},curPlaying:{resourceId:'local-a',track:{id:123,album:{picUrl:'http://p2.music.126.net/from-curplaying.jpg'}}}});
+  assert.equal(f.api.getCurrentSong().cover.url,'http://p2.music.126.net/from-curplaying.jpg');
+ }finally{f.api.dispose();}
+ const voiceState={
+  playing:{resourceTrackId:'voice-1',onlineResourceId:'999',resourceType:'voice',resourceCoverUrl:'',curTrack:{duration:5000,album:{picUrl:'http://p2.music.126.net/stale-track.jpg'}},curPlaying:{track:{album:{picUrl:'http://p2.music.126.net/stale-playing.jpg'}}},playingState:1,playId:'p'},
+  'page:vinylPage':{currentVoice:{id:'999',name:'Podcast',coverUrl:'',duration:5000}}
+ };
+ const store={getState:()=>voiceState,subscribe:()=>()=>{},dispatch:()=>{}};
+ const bridge={appendRegisterCall:()=>{},removeRegisterCall:()=>{},_Adapter:{registerCallMap:{}}};
+ const req={c:{store:{exports:{a:{app:{_store:store}}}},bridge:{exports:{Bridge:bridge}}}};
+ const chunks=[[]];chunks.push=entry=>Object.values(entry[1])[0]({}, {}, req);
+ const voiceApi=createPlayerAdapter({webpackJsonp:chunks,console,setTimeout,clearTimeout});
+ try{
+  assert.equal(voiceApi.getCurrentSong().cover.url,'');
+ }finally{voiceApi.dispose();}
+});
