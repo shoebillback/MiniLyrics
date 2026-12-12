@@ -1,6 +1,17 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const C=require('../core.js'),{fixture}=require('./bridge-fixture.cjs');
 const {parseLyrics}=require('../lyrics.js');
+test('contiguous LRC blanks form one interlude per gap (NetEase 2635484160)',()=>{
+ const lrc='[00:01]A\n[00:25.131]\n[00:25.560]\n[00:26.218]B\n[00:33.494]\n[00:34.495]\n[00:37.622]C\n[01:16.229]\n[01:25.575]\n[01:34.836]D\n[03:07.086]\n[03:07.655]\n[03:08.685]E';
+ const {lines}=parseLyrics({code:200,lrc});
+ assert.deepEqual(lines.filter(l=>l.isInterlude).map(l=>[l.time,l.duration]),[[25131,1087],[33494,4128],[76229,18607],[187086,1599]]);
+});
+test('YRC merges blank tokens and duplicate timestamps without losing punctuation or single short gaps',()=>{
+ const yrc='[0,1000](0,1000,0)A\n[1000,600]\n[1000,900](1000,900,0)\u200b\n[1900,3200]\n[5000,500](5000,500,0)...\n[5500,400]\n[5900,1000](5900,1000,0)B\n[6900,500]\n[7400,200]';
+ const {lines}=parseLyrics({code:200,yrc});
+ assert.deepEqual(lines.filter(l=>l.isInterlude).map(l=>[l.time,l.duration,l.words.length]),[[1000,4000,0],[5500,400,0],[6900,700,0]]);
+ assert.deepEqual(lines.filter(l=>!l.isInterlude).map(l=>l.text),['A','...','B']);
+});
 test('word text is retained without inventing an interlude; explicit markers win',()=>{
  const [line,marked]=C.normalizeLines([{time:5000,words:[{text:'hello',time:5000}]},{time:6000,isInterlude:true,words:[{text:'gap',time:6000}]}]);
  assert.equal(line.text,'hello');assert.equal(line.isInterlude,false);assert.equal(marked.isInterlude,true);

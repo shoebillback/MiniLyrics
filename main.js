@@ -1,5 +1,5 @@
 (function(){
-const MINILYRICS_VERSION="0.9.11";
+const MINILYRICS_VERSION="0.9.12";
 /* MiniLyrics, GPL-3.0-or-later. Pure normalization shared by plugin and tests. */
 (function (root) {
   'use strict';
@@ -560,6 +560,31 @@ const MINILYRICS_VERSION="0.9.11";
     return matched;
   }
 
+  function finalizeTimedLines(lines){
+    const result=[];
+    for(let i=0;i<lines.length;i++){
+      const first=lines[i];
+      if(first.text){
+        if(!first.duration&&lines[i+1])first.duration=lines[i+1].time-first.time;
+        result.push(first);
+        continue;
+      }
+      // Consecutive timestamps in one silence share a single animation.
+      let end=first.time+(first.duration||0);
+      const start=i;
+      while(i+1<lines.length&&!lines[i+1].text){
+        const next=lines[++i];
+        end=Math.max(end,next.time+(next.duration||0));
+      }
+      let duration=first.duration||0;
+      if(lines[i+1]&&(i!==start||!duration))duration=lines[i+1].time-first.time;
+      // An open final blank runs until the end of the track.
+      if(!lines[i+1])duration=lines[i].duration?end-first.time:0;
+      result.push({time:first.time,duration,text:'',isInterlude:true});
+    }
+    return result;
+  }
+
   function addInterludes(lines){
     const withInterludes=[];
     let slots=Math.max(0,maxLines-lines.length);
@@ -596,8 +621,10 @@ const MINILYRICS_VERSION="0.9.11";
     if(payload?.code!==200&&!hasCloudLyrics)throw requestError('网易云歌词返回异常（code: '+String(payload?.code??'缺失')+'）',true);
     if(payload.nolyric===true)return {mode:'instrumental',lines:[]};
     const yrc=parseYrc(dynamic??'');
-    const hasWords=yrc.some(line=>line.words&&line.text.trim());
+    const blank=text=>/^[\s\u200B\u2060]*$/u.test(text);
+    const hasWords=yrc.some(line=>line.words&&!blank(line.text));
     let {lines,untimed}=hasWords?{lines:yrc,untimed:false}:parseLyricText(original??'');
+    if(!untimed)for(const line of lines)if(blank(line.text))line.text='';
     const textLines=lines.filter(line=>line.text.trim());
     if(textLines.length===1&&instrumental.test(textLines[0].text.trim()))return {mode:'instrumental',lines:[]};
     if(!textLines.length||(payload.uncollected===true&&textLines.length===1&&textLines[0].text.trim()==='暂无歌词'))return {mode:'empty',lines:[]};
@@ -608,11 +635,7 @@ const MINILYRICS_VERSION="0.9.11";
         if(addTranslations(textLines,parseLyricText(text,true).lines))break;
       }
       if(hasWords)lines=addInterludes(lines);
-      for(let i=0;i<lines.length;i++){
-        const line=lines[i],next=lines[i+1];
-        if(!line.text.trim()){line.text='';line.isInterlude=true;}
-        if(!line.duration&&next)line.duration=next.time-line.time;
-      }
+      lines=finalizeTimedLines(lines);
     }
     return {mode:untimed?'untimed':'timed',lines:core.normalizeLines(lines,{unsynced:untimed})};
   }

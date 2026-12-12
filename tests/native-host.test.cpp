@@ -675,7 +675,33 @@ struct NativeTest {
   shared.detachTarget();
   require(!shared.gpuReady()&&!shared.sharedOutput()&&!shared.cachedShaders.fullVS.get(),"target loss releases shared resources");
  }
+ static void wordBaselines(){
+  for(float size:{16.f,21.f,28.f}){
+   Fixture fixture;auto&a=fixture.a;
+   a.makeFormat(a.mainFormat,size,DWRITE_FONT_WEIGHT_SEMI_BOLD);
+   Line line;
+   for(auto word:{L"想",L"想 ",L"房 ",L"唱 ",L"moon ",L"moon"}){
+    line.text+=word;line.words.push_back({word,2000.,500.});
+   }
+   a.lines.push_back(line);a.index=0;
+   auto&row=a.group(0);
+   auto baseline=[](const Layout& part){
+    DWRITE_LINE_METRICS metrics{};UINT32 count=0;
+    check(part.value->GetLineMetrics(&metrics,1,&count));return metrics.baseline;
+   };
+   for(float zoom:{1.f,.75f}){
+    const float expected=50.f+baseline(row.content->main)*zoom;
+    for(size_t i=0;i<line.words.size();++i){
+     const auto& glyph=row.content->glyphs[i];
+     auto p=a.wordPlacement(row,i,1000.,0.,0.f,50.f,zoom);
+     expectNear(p.y+baseline(glyph.layout)*p.scale,expected,"pre-highlight word baseline including trailing spaces");
+    }
+   }
+   require(row.content->glyphs[1].layout.width>row.content->glyphs[0].layout.width,"preserve trailing space advance");
+  }
+ }
  static void optimizations(const std::filesystem::path&directory){
+  wordBaselines();
   Json metrics=Json::obj();
   Fixture f;auto&a=f.a;f.lines(1);f.layout(10);a.songId="optimization";
   auto small=a.state("host-state"),full=a.diagnostics("inspection");

@@ -15,11 +15,21 @@ inline const std::shared_ptr<LyricLayout>& App::cachedLayout(size_t at){
     if(hasVocalChar(line.words[firstTail].text))break;
    }
   }
+  // A trailing Latin space can change DirectWrite's fallback font metrics.
+  // Align each timed run to the complete line, keeping its original advance.
+  auto baseline=[](const Layout& part,float fallback){
+   DWRITE_LINE_METRICS metrics{};UINT32 count=0;
+   if(part.value&&SUCCEEDED(part.value->GetLineMetrics(&metrics,1,&count))&&count==1)
+    return metrics.baseline;
+   return fallback;
+  };
+  const float rowBaseline=line.words.empty()?0.f:baseline(built->main,0.f);
   float x=0;
   for(const auto&word:line.words){
    Glyph glyph;
    glyph.layout=layout(word.text,mainFormat.get());
    if(glyph.layout.value){
+    if(rowBaseline>0)glyph.baselineOffset=rowBaseline-baseline(glyph.layout,rowBaseline);
     DWRITE_OVERHANG_METRICS ink{};
     if(SUCCEEDED(glyph.layout.value->GetOverhangMetrics(&ink))){
      glyph.inkLeft=-ink.left;

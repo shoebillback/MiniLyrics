@@ -126,7 +126,7 @@ inline App::WordPlacement App::wordPlacement(const LyricGroup&row,size_t i,doubl
   const auto&w=row.content->glyphs[i];const auto motion=wordMotion(row,i,time,now);
   const float scale=zoom*wordEmphasisScale(row,i,time,now);
   const float anchorShift=(zoom-scale)*.5f;
-  return {left+w.x*zoom+w.layout.width*anchorShift,y-motion.lift*zoom+row.content->mainHeight*anchorShift,scale,motion.alpha};
+  return {left+w.x*zoom+w.layout.width*anchorShift,y-motion.lift*zoom+w.baselineOffset*scale+row.content->mainHeight*anchorShift,scale,motion.alpha};
  }
 
 inline float App::glowClipLeft()const{return std::max({5.f,artBounds.right+2.f,textX-5.f});}

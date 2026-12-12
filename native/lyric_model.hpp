@@ -4,7 +4,7 @@ struct Word {std::wstring text;double time=0,duration=1;bool longNote=false,line
 struct Line {std::wstring text,translation;double time=0,duration=0;std::vector<Word> words;bool isInterlude=false;bool operator==(const Line&o)const{return text==o.text&&translation==o.translation&&time==o.time&&duration==o.duration&&words==o.words&&isInterlude==o.isInterlude;}};
 struct Layout {Com<IDWriteTextLayout> value;float width=0,height=0;};
 struct Glyph {
- Layout layout;double time=0,duration=1;float x=0,inkLeft=0,inkRight=0,maxEmphasisScale=1.075f;
+ Layout layout;double time=0,duration=1;float x=0,baselineOffset=0,inkLeft=0,inkRight=0,maxEmphasisScale=1.075f;
  bool longNote=false,emphasize=false,lineTail=false;
 };
 struct LyricLayout {
