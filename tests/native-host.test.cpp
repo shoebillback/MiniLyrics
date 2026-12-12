@@ -159,7 +159,73 @@ struct NativeTest {
    }
   }
  }
+ static void replay(){
+  Fixture fixture;auto&a=fixture.a;
+  a.makeFormat(a.metaFormat,11.5,DWRITE_FONT_WEIGHT_NORMAL);
+  for(std::string line;std::getline(std::cin,line);){
+   if(line.empty())continue;
+   auto message=JsonParser(line).parse();
+   message["_connection"]=1;
+   a.receive(message);
+  }
+  std::cout<<a.state("host-state").dump()<<std::endl;
+ }
+ static void memoryCovers(){
+  CoverDownloader downloader;
+  for(unsigned side:{64u,1024u}){
+   std::vector<BYTE> bmp(54+side*side*4,0);
+   auto put=[&](size_t index,uint32_t value){std::memcpy(bmp.data()+index,&value,4);};
+   bmp[0]='B';bmp[1]='M';put(2,UINT(bmp.size()));put(10,54);put(14,40);
+   put(18,side);put(22,side);put(26,1+(32u<<16));
+   auto result=downloader.decode(bmp,3);
+   const unsigned size=std::min(side,512u);
+   require(result->status==CoverStatus::Ok&&result->width==size&&result->height==size&&
+           result->pixels.size()==size*size*4,"WIC decodes offline artwork at the correct size");
+  }
+  std::vector<BYTE> corrupt(64,17);
+  require(downloader.decode(corrupt,4)->status==CoverStatus::PermanentError,"reject malformed artwork");
+ }
+ static void sessionUpdates(){
+  Fixture f;auto&a=f.a;
+  a.makeFormat(a.metaFormat,11.5,DWRITE_FONT_WEIGHT_NORMAL);
+  auto post=[&](const char*payload){a.receive(JsonParser(payload).parse());};
+  post(R"({"type":"hello","protocol":2,"_connection":7})");
+  post(R"({"type":"snapshot","_connection":7,"seq":1,"items":[{"type":"track","id":"new"},{"type":"lyrics","songId":"new","revision":8,"lines":[{"time":0,"text":"A"}]},{"type":"clock","songId":"new","position":100,"valid":true,"playing":false}]})");
+  require(a.songId=="new"&&a.valid&&a.lines.size()==1&&a.position==100&&a.index==0,"combined snapshot commits track, layout and anchor");
+  require(!a.dirty&&!a.sync.batching,"snapshot flush leaves no pending changes");
+  post(R"({"type":"clock","_connection":7,"seq":3,"position":300,"valid":true})");
+  post(R"({"type":"clock","_connection":7,"seq":2,"position":250,"valid":true})");
+  post(R"({"type":"clock","_connection":6,"seq":9,"position":900,"valid":true})");
+  post(R"({"type":"clock","_connection":7,"position":600,"valid":true})");
+  require(a.position==300,"stale clocks cannot override the latest sample");
+  post(R"({"type":"lyrics","_connection":7,"seq":4,"songId":"new","revision":7,"lines":[]})");
+  require(a.revision==8&&a.lines.size()==1,"stale lyric revision ignored");
+  post(R"({"type":"snapshot","_connection":7,"seq":5,"items":[{"type":"track","id":"bad"},{"type":"exit"}]})");
+  require(a.songId=="new"&&!a.closing,"unrecognized snapshot actions rejected before application");
+  post(R"({"type":"hello","protocol":2,"_connection":8})");
+  post(R"({"type":"snapshot","seq":1,"_connection":8,"items":[{"type":"track","id":"new"},{"type":"lyrics","songId":"new","revision":1,"lines":[{"time":0,"text":"B"}]}]})");
+  require(a.revision==1&&a.lines.front().text==L"B","new connection may reset revision for the same song");
+  SetWindowPos(a.hwnd,nullptr,-30000,-30000,360,130,SWP_NOZORDER|SWP_NOACTIVATE);
+  ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);
+  ValidateRect(a.hwnd,nullptr);
+  auto layouts=a.layoutChanges;
+  post(R"({"type":"clock","seq":2,"_connection":8,"position":300,"valid":true})");
+  require(!GetUpdateRect(a.hwnd,nullptr,FALSE),"duplicate paused anchor avoids repaint");
+  post(R"({"type":"like","seq":3,"_connection":8,"songId":"new","liked":true,"available":true})");
+  require(a.liked,"new session accepts like update");
+  require(a.layoutChanges==layouts,"control updates preserve layout");
+  require(GetUpdateRect(a.hwnd,nullptr,FALSE),"control updates dirty the visible window");
+  Graphics cache;
+  for(unsigned id:{1,2}){
+   auto&row=cache.rowTextures[id];
+   row.lastUsed=id;
+  }
+  cache.totalRowTextureBytes=5u<<20;
+  cache.trimColdRows(1,360,130,96);
+  require(!cache.rowTextures.count(1)&&cache.rowTextures.count(2),"soft budget protects active frame textures");
+ }
  static void scheduling(){
+  memoryCovers();sessionUpdates();
   {
    Fixture cache;auto&host=cache.a;cache.lines();
    for(int i=40;i<5000;i++){Line line;line.text=L"row "+std::to_wstring(i);line.time=i*2000;host.lines.push_back(line);}
@@ -600,8 +666,14 @@ struct NativeTest {
     require(delta<=1,"shared shader output agrees with reference to one channel level");
    }
   }
+  shared.releaseGpu();
+  require(!shared.sharedOutput()&&shared.cachedShaders.fullVS.get()&&shared.cachedShaders.meshPS.get(),"mode switch retains only one shader set without output textures");
+  shared.prepare(settings,1000,1000,false,target);
+  require(shared.sharedOutput()&&!shared.cachedShaders.fullVS.get(),"shader set returns to active renderer");
+  const auto resumed=readBackgroundPixels(target,shared);
+  require(resumed.size()==reference.pixels.size()&&std::equal(resumed.begin(),resumed.end(),reference.pixels.begin(),[](int a,int b){return std::abs(a-b)<=1;}),"reused shaders preserve pixels");
   shared.detachTarget();
-  require(!shared.gpuReady()&&!shared.sharedOutput(),"target loss releases shared resources");
+  require(!shared.gpuReady()&&!shared.sharedOutput()&&!shared.cachedShaders.fullVS.get(),"target loss releases shared resources");
  }
  static void optimizations(const std::filesystem::path&directory){
   Json metrics=Json::obj();
@@ -1858,4 +1930,4 @@ struct NativeTest {
  }
 };
 int NativeTest::checks=0;
-int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"effects")==0)NativeTest::focusedEffects();else if(argc>2&&std::strcmp(argv[2],"paused-browse")==0)NativeTest::pausedBrowse();else if(argc>2&&std::strcmp(argv[2],"viewport")==0)NativeTest::viewportRows();else if(argc>2&&std::strcmp(argv[2],"lyric-state")==0)NativeTest::lyricStates();else if(argc>2&&std::strcmp(argv[2],"startup")==0)NativeTest::startupPreview();else if(argc>2&&std::strcmp(argv[2],"browse")==0)NativeTest::browseBoundary();else if(argc>2&&std::strcmp(argv[2],"font")==0)NativeTest::fontSizes(directory);else if(argc>2&&std::strcmp(argv[2],"flight")==0)NativeTest::seekFlights(directory);else if(argc>2&&std::strcmp(argv[2],"cleanup")==0)NativeTest::cleanup(directory);else if(argc>2&&std::strcmp(argv[2],"prelude")==0){NativeTest::startupPreview();NativeTest::preludeRows(directory);NativeTest::interludes(directory);}else if(argc>2&&std::strcmp(argv[2],"moving")==0)NativeTest::movingFrames(directory);else if(argc>2&&std::strcmp(argv[2],"words")==0)NativeTest::wordScrolling(directory);else if(argc>2&&std::strcmp(argv[2],"resize")==0)NativeTest::resizeRendering(directory);else if(argc>2&&std::strcmp(argv[2],"background")==0){NativeTest::backgrounds(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused background checks\n";}else if(argc>2&&std::strcmp(argv[2],"optimization")==0){NativeTest::optimizations(directory);NativeTest::seekFlights(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused optimization checks\n";}else if(argc>2&&std::strcmp(argv[2],"regressions")==0)NativeTest::regressions(directory,true);else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}
+int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"effects")==0)NativeTest::focusedEffects();else if(argc>2&&std::strcmp(argv[2],"paused-browse")==0)NativeTest::pausedBrowse();else if(argc>2&&std::strcmp(argv[2],"viewport")==0)NativeTest::viewportRows();else if(argc>2&&std::strcmp(argv[2],"lyric-state")==0)NativeTest::lyricStates();else if(argc>2&&std::strcmp(argv[2],"startup")==0)NativeTest::startupPreview();else if(argc>2&&std::strcmp(argv[2],"browse")==0)NativeTest::browseBoundary();else if(argc>2&&std::strcmp(argv[2],"font")==0)NativeTest::fontSizes(directory);else if(argc>2&&std::strcmp(argv[2],"flight")==0)NativeTest::seekFlights(directory);else if(argc>2&&std::strcmp(argv[2],"cleanup")==0)NativeTest::cleanup(directory);else if(argc>2&&std::strcmp(argv[2],"prelude")==0){NativeTest::startupPreview();NativeTest::preludeRows(directory);NativeTest::interludes(directory);}else if(argc>2&&std::strcmp(argv[2],"moving")==0)NativeTest::movingFrames(directory);else if(argc>2&&std::strcmp(argv[2],"words")==0)NativeTest::wordScrolling(directory);else if(argc>2&&std::strcmp(argv[2],"resize")==0)NativeTest::resizeRendering(directory);else if(argc>2&&std::strcmp(argv[2],"background")==0){NativeTest::backgrounds(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused background checks\n";}else if(argc>2&&std::strcmp(argv[2],"optimization")==0){NativeTest::optimizations(directory);NativeTest::seekFlights(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused optimization checks\n";}else if(argc>2&&std::strcmp(argv[2],"regressions")==0)NativeTest::regressions(directory,true);else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}

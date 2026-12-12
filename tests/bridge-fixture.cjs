@@ -19,7 +19,7 @@ function fixture(options={}){
    if(++connections<=(options.failConnections??0)||this.behavior==='refuse'){this.readyState=3;this.onerror?.();}else{this.readyState=1;this.onopen?.();}}
   send(s){const message=JSON.parse(s);sent.push(message);
    if(message.type==='font'&&!this.probed){this.probed=true;if(this.behavior!=='silent')queueMicrotask(()=>{
-    if(this.readyState===1)this.onmessage?.({data:JSON.stringify({type:'host-state',accepted:true})});
+    if(this.readyState===1)this.onmessage?.({data:JSON.stringify({type:'host-state',accepted:true,protocol:options.protocol})});
    });}
   }
   close(event){this.readyState=3;this.onclose?.(event);}
@@ -84,7 +84,7 @@ function fixture(options={}){
  const run=file=>vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
  if(options.actualPlayer)run('main.js');else{
   run('core.js');run('lyrics.js');context.MiniLyricsPlayer={createPlayerAdapter:()=>api};
-  context.MINILYRICS_VERSION=JSON.parse(fs.readFileSync(path.join(__dirname,'../manifest.json'),'utf8')).version;run('plugin.js');
+  context.MINILYRICS_VERSION=JSON.parse(fs.readFileSync(path.join(__dirname,'../manifest.json'),'utf8')).version;run('protocol.js');run('favorite.js');run('lyric-loader.js');run('settings-view.js');run('plugin.js');
  }
  load();
  function advance(ms){const target=now+ms;let count=0;while(true){const entry=[...timers].filter(([,t])=>t.at<=target).sort((a,b)=>a[1].at-b[1].at)[0];if(!entry)break;if(++count>1000)throw Error('timer loop');now=entry[1].at;timers.delete(entry[0]);entry[1].fn();}now=target;}

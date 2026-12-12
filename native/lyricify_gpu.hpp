@@ -64,12 +64,14 @@ inline std::vector<BackgroundPoint> subdivide(const std::vector<BackgroundPoint>
 struct Surface{Ptr<ID3D11Texture2D>texture;Ptr<ID3D11RenderTargetView>rtv;Ptr<ID3D11ShaderResourceView>srv;};
 struct Constants{float time=0,transition=1,view[2]={1,1},scrim=.4f,dither=1,blur[2]={1,1},image[4]={1,1,1,1},pinch[4]={1,1,0,0},lyrics=1,rotation=1,padding[2]{};};
 static_assert(sizeof(Constants)==80,"HLSL constant buffer packing");
-class Renderer {
- static constexpr UINT W=192,H=72;
- Ptr<ID3D11Device>device;Ptr<ID3D11DeviceContext>context;
+struct ShaderSet {
  Ptr<ID3D11VertexShader>fullVS,fillVS,rotateVS,meshVS;
  Ptr<ID3D11PixelShader>rotatePS,horizontalPS,verticalPS,meshPS;
  Ptr<ID3D11InputLayout>quadLayout,meshLayout;
+};
+class Renderer : private ShaderSet {
+ static constexpr UINT W=192,H=72;
+ Ptr<ID3D11Device>device;Ptr<ID3D11DeviceContext>context;
  Ptr<ID3D11Buffer>quad,mesh,indices,constants;
  Ptr<ID3D11SamplerState>clampSampler,borderSampler;
  Ptr<ID3D11RasterizerState>rasterizer;
@@ -172,13 +174,21 @@ class Renderer {
  void bindQuad(){UINT stride=24,offset=0;auto vb=quad.get();context->IASetInputLayout(quadLayout.get());context->IASetVertexBuffers(0,1,&vb,&stride,&offset);context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);}
  public:
  ID2D1Bitmap* sharedOutput()const{return sharedBitmap.get();}
- explicit Renderer(ID2D1RenderTarget* target=nullptr){
+ ShaderSet takeShaders(){return std::move(static_cast<ShaderSet&>(*this));}
+ explicit Renderer(ID2D1RenderTarget* target=nullptr,ShaderSet cached={}){
   if(target)bindSharedOutput(target);
   else{
   D3D_FEATURE_LEVEL level;ok(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT|D3D11_CREATE_DEVICE_SINGLETHREADED,nullptr,0,D3D11_SDK_VERSION,device.put(),&level,context.put()));
   }
-  vertex(fullVS,"FullscreenVertex",&quadLayout);vertex(fillVS,"ArtworkFillVertex");vertex(rotateVS,"RotationVertex");vertex(meshVS,"PinchVertex",&meshLayout,true);
-  pixel(rotatePS,"RotationPixel");pixel(horizontalPS,"BlurHorizontalPixel");pixel(verticalPS,"BlurVerticalPixel");pixel(meshPS,"PinchPixel");
+  if(target&&cached.fullVS.get()){
+   Ptr<ID3D11Device> owner;
+   cached.fullVS->GetDevice(owner.put());
+   if(owner.get()==device.get())static_cast<ShaderSet&>(*this)=std::move(cached);
+  }
+  if(!fullVS.get()){
+   vertex(fullVS,"FullscreenVertex",&quadLayout);vertex(fillVS,"ArtworkFillVertex");vertex(rotateVS,"RotationVertex");vertex(meshVS,"PinchVertex",&meshLayout,true);
+   pixel(rotatePS,"RotationPixel");pixel(horizontalPS,"BlurHorizontalPixel");pixel(verticalPS,"BlurVerticalPixel");pixel(meshPS,"PinchPixel");
+  }
   const float q[]={-1,-1,0,1,0,1,-1,1,0,1,0,0,1,1,0,1,1,0,-1,-1,0,1,0,1,1,1,0,1,1,0,1,-1,0,1,1,1};buffer(quad,q,sizeof(q),D3D11_BIND_VERTEX_BUFFER);buffer(constants,nullptr,sizeof(Constants),D3D11_BIND_CONSTANT_BUFFER);
   D3D11_SAMPLER_DESC s{};s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;s.MaxLOD=D3D11_FLOAT32_MAX;ok(device->CreateSamplerState(&s,clampSampler.put()));s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_BORDER;ok(device->CreateSamplerState(&s,borderSampler.put()));
   D3D11_RASTERIZER_DESC rs{};rs.FillMode=D3D11_FILL_SOLID;rs.CullMode=D3D11_CULL_NONE;rs.DepthClipEnable=TRUE;ok(device->CreateRasterizerState(&rs,rasterizer.put()));

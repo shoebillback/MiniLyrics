@@ -14,7 +14,7 @@ if (!$SkipNativeBuild) {
 }
 if (!(Test-Path -LiteralPath (Join-Path $taskRoot 'MiniLyricsHost.exe'))) { throw 'Native executable missing' }
 $version = ([IO.File]::ReadAllText((Join-Path $taskRoot 'manifest.json')) | ConvertFrom-Json).version
-$scripts = @('core.js','player.js','lyrics.js','plugin.js')
+$scripts = @('core.js','player.js','lyrics.js','protocol.js','favorite.js','lyric-loader.js','settings-view.js','plugin.js')
 $source = $scripts | ForEach-Object { [IO.File]::ReadAllText((Join-Path $taskRoot $_)) }
 $bundle = '(function(){' + "`n" + 'const MINILYRICS_VERSION=' + (ConvertTo-Json $version -Compress) + ';' + "`n" + ($source -join "`n") + "`n" + '})();'
 [IO.File]::WriteAllText((Join-Path $taskRoot 'main.js'),$bundle,(New-Object Text.UTF8Encoding $false))

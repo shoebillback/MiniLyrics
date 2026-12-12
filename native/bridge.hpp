@@ -14,18 +14,30 @@
 #include <cctype>
 #include <string_view>
 #include "json.hpp"
+#include "outbox.hpp"
 class Bridge {
  std::atomic<SOCKET> listener{INVALID_SOCKET},client{INVALID_SOCKET};
  std::atomic<bool> stopping{false},authenticated{false};std::thread worker;std::mutex writeMutex;
  std::string token;std::function<void(Json)> receive;std::function<void()> disconnected;
+ std::atomic<uint64_t> epoch{0};
+ std::atomic<bool> finishing{false};
+ std::mutex lifetime;
+ Outbox outbox{[this](const Outbox::Packet&p){
+  try{frame(p.opcode,p.body,p.session);}
+  catch(...){interrupt(p.session);}
+ }};
+ void interrupt(uint64_t session){
+  std::lock_guard<std::mutex> lock(lifetime);
+  SOCKET s=client.load();
+  if(s!=INVALID_SOCKET&&epoch==session)shutdown(s,SD_BOTH);
+ }
  static bool readBytes(SOCKET s,void* p,size_t n){char*b=static_cast<char*>(p);while(n){int r=recv(s,b,int(std::min<size_t>(n,65536)),0);if(r<=0)return false;b+=r;n-=r;}return true;}
  static bool writeBytes(SOCKET s,const void*p,size_t n){const char*b=static_cast<const char*>(p);while(n){int r=::send(s,b,int(std::min<size_t>(n,65536)),0);if(r<=0)return false;b+=r;n-=r;}return true;}
  static void closeListener(std::atomic<SOCKET>&slot){SOCKET s=slot.exchange(INVALID_SOCKET);if(s!=INVALID_SOCKET){shutdown(s,SD_BOTH);closesocket(s);}}
  void closeClient(){
-  SOCKET s=client.load();
-  if(s!=INVALID_SOCKET)shutdown(s,SD_BOTH);
-  std::lock_guard<std::mutex> lock(writeMutex);
-  s=client.exchange(INVALID_SOCKET);
+  interrupt(epoch.load());
+  std::scoped_lock lock(writeMutex,lifetime);
+  SOCKET s=client.exchange(INVALID_SOCKET);
   if(s!=INVALID_SOCKET)closesocket(s);
  }
  static bool constantTimeEqual(const std::string&a,const std::string&b){
@@ -76,8 +88,8 @@ class Bridge {
   auto response="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept+"\r\n\r\n";
   return writeBytes(s,response.data(),response.size());
  }
- void frame(int opcode,const std::string&payload){
-  std::lock_guard<std::mutex> lock(writeMutex);SOCKET s=client.load();if(s==INVALID_SOCKET)return;
+ void frame(int opcode,const std::string&payload,uint64_t session){
+  std::lock_guard<std::mutex> lock(writeMutex);SOCKET s=client.load();if(s==INVALID_SOCKET||epoch!=session)return;
   size_t n=payload.size(),headerSize=2+(n>=126?(n<=65535?2:8):0);
   std::string out;out.reserve(headerSize+n);
   out.push_back(char(static_cast<unsigned char>(128|opcode)));
@@ -85,11 +97,11 @@ class Bridge {
   else if(n<=65535){out.push_back(char(126));out.push_back(char(static_cast<unsigned char>(n>>8)));out.push_back(char(static_cast<unsigned char>(n)));}
   else{out.push_back(char(127));for(int i=7;i>=0;i--)out.push_back(char(static_cast<unsigned char>((uint64_t(n)>>(8*i))&255)));}
   out.append(payload);
-  writeBytes(s,out.data(),out.size());
+  if(!writeBytes(s,out.data(),out.size()))shutdown(s,SD_BOTH);
  }
  void run(){
   while(!stopping){SOCKET s=accept(listener.load(),nullptr,nullptr);if(s==INVALID_SOCKET)break;
-   {std::lock_guard<std::mutex> lock(writeMutex);if(stopping){closesocket(s);break;}client=s;}
+   {std::scoped_lock lock(writeMutex,lifetime);if(stopping||finishing){closesocket(s);break;}++epoch;client=s;}
    authenticated=false;
    DWORD timeout=20000;setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout));timeout=3000;setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout));BOOL noDelay=TRUE;setsockopt(s,IPPROTO_TCP,TCP_NODELAY,reinterpret_cast<char*>(&noDelay),sizeof(noDelay));
    if(handshake(s)){
@@ -104,7 +116,7 @@ class Bridge {
      if(length>4*1024*1024)break;unsigned char mask[4];if(!readBytes(s,mask,4))break;
      std::string body(size_t(length),'\0');if(length&&!readBytes(s,&body[0],size_t(length)))break;
      for(size_t i=0;i<body.size();i++)body[i]=char(static_cast<unsigned char>(body[i])^mask[i%4]);
-     if(opcode>=8){if(!fin||length>125)break;if(opcode==8)break;if(opcode==9)frame(10,body);continue;}
+     if(opcode>=8){if(!fin||length>125)break;if(opcode==8)break;if(opcode==9)frame(10,body,epoch.load());continue;}
      if(opcode==1){if(assembling)break;if(!fin){assembling=true;fragment=std::move(body);continue;}}
      else if(opcode==0){if(!assembling)break;if(fragment.size()+body.size()>4*1024*1024)break;fragment+=body;if(!fin)continue;body=std::move(fragment);fragment.clear();assembling=false;}
      else{if(assembling)break;continue;}
@@ -113,10 +125,11 @@ class Bridge {
        // Authenticated silence does not imply that the player has exited.
        DWORD noTimeout=0;setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&noTimeout),sizeof(noTimeout));}
       else if(m["type"].s()=="hello")continue; // Only the handshake starts a session.
+      m["_connection"]=double(epoch.load());
       receive(std::move(m));
      }catch(...){break;}
     }
-   }bool hadSession=authenticated.exchange(false);closeClient();
+   }bool hadSession=authenticated.exchange(false);outbox.discard();closeClient();
    if(hadSession&&!stopping&&disconnected)disconnected();
   }
  }
@@ -127,12 +140,30 @@ class Bridge {
 #endif
   sockaddr_in address{};address.sin_family=AF_INET;address.sin_port=htons(static_cast<unsigned short>(port));address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
   if(bind(s,reinterpret_cast<sockaddr*>(&address),sizeof(address))==SOCKET_ERROR||listen(s,1)==SOCKET_ERROR){closeListener(listener);throw std::runtime_error("loopback port unavailable");}
-  worker=std::thread([this]{run();});
+  try{worker=std::thread([this]{run();});}catch(...){closeListener(listener);throw;}
  }
- void send(const Json&m){if(authenticated)frame(1,m.dump());}
+ uint64_t session()const{return epoch.load();}
+ void send(const Json&m,bool telemetry=false,uint64_t expected=0){
+  const auto generation=session();
+  if(!authenticated||finishing||stopping||(expected&&expected!=generation))return;
+  if(!outbox.push({generation,1,m.dump(),telemetry}))interrupt(generation);
+ }
  bool connected()const{return authenticated.load();}
  int boundPort()const{SOCKET s=listener.load();if(s==INVALID_SOCKET)return 0;sockaddr_in addr{};int len=sizeof(addr);return getsockname(s,reinterpret_cast<sockaddr*>(&addr),&len)==0?ntohs(addr.sin_port):0;}
- void finish(){if(authenticated)frame(8,std::string("\x03\xe8",2)+"host-closed");}
- void stop(){stopping=true;authenticated=false;closeClient();closeListener(listener);if(worker.joinable())worker.join();}
+ void finish(){
+  if(authenticated&&!finishing.exchange(true)){
+   const auto generation=session();
+   if(!outbox.push({generation,8,std::string("\x03\xe8",2)+"host-closed"}))interrupt(generation);
+  }
+ }
+ void stop(){
+  if(stopping.exchange(true))return;
+  if(finishing)outbox.drain(std::chrono::milliseconds(100));
+  authenticated=false;
+  closeListener(listener);
+  interrupt(session());
+  if(worker.joinable())worker.join();
+  outbox.stop();
+ }
  ~Bridge(){stop();}
 };

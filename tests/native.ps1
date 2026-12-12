@@ -12,6 +12,10 @@ if($LASTEXITCODE -ne 0){throw 'Native regression compilation failed'}
 $previousSettings = $env:MINILYRICS_SETTINGS
 try {
  $env:MINILYRICS_SETTINGS = Join-Path $resultPath 'unused-settings.json'
+ if($Focus -in @('all','ci','offline')){
+  & node (Join-Path $PSScriptRoot 'session-replay.cjs') $testExecutable $resultPath
+  if($LASTEXITCODE -ne 0){throw 'Session replay failed'}
+ }
  if($Focus -eq 'cover'){& node (Join-Path $PSScriptRoot 'cover-resolution.cjs') $testExecutable $resultPath}
  elseif($Focus -eq 'background-edge'){& $testExecutable (Join-Path $resultPath 'edge-results.json')}
  else{& $testExecutable $resultPath $Focus}

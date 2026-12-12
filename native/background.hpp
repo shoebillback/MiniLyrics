@@ -80,6 +80,8 @@ class ColorFieldFallback {
 #include "lyricify_gpu.hpp"
 class FluidBackground {
  friend struct NativeTest;
+ // One shader set per live window target. No artwork or textures retained.
+ lyricify::ShaderSet cachedShaders;
  std::unique_ptr<lyricify::Renderer>gpu;
  ColorFieldFallback fallback;
  soft_light::Renderer softLight;
@@ -100,9 +102,11 @@ class FluidBackground {
  ID2D1Bitmap* sharedOutput()const{return gpu?gpu->sharedOutput():nullptr;}
  void detachTarget(){
   if(sharedOutput())releaseGpu();
+  cachedShaders={};
   shareUnavailable=false;
  }
  void releaseGpu(){
+  if(sharedOutput())cachedShaders=gpu->takeShaders();
   gpu.reset();gpuRecoveries=0;failed=false;gpuError.clear();upload=true;invalidate();
  }
  bool gpuReady()const{return bool(gpu)&&!failed;}
@@ -124,7 +128,7 @@ class FluidBackground {
   if(!target&&sharedOutput())releaseGpu();
   if(target&&s.mode!=SoftLightBackgroundMode&&!failed&&!shareUnavailable&&!sharedOutput()){
    try{
-    gpu=std::make_unique<lyricify::Renderer>(target);
+    gpu=std::make_unique<lyricify::Renderer>(target,std::move(cachedShaders));
     dirty=upload=true;
    }catch(const std::exception&){
     // Drivers without interoperable surfaces retain the original backend.

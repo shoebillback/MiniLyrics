@@ -1,5 +1,6 @@
 param(
  [switch]$CI,
+ [switch]$Offline,
  [switch]$IncludeHarness
 )
 $ErrorActionPreference='Stop'
@@ -14,7 +15,7 @@ if($LASTEXITCODE -ne 0){throw 'Node.js test suite failed'}
 Write-Output '=== Standalone C++ unit tests ==='
 $unitDir=Join-Path $repoRoot 'work/unit-tests'
 New-Item -ItemType Directory -Force -Path $unitDir | Out-Null
-$standalone=@('json.test.cpp','cover-geometry.test.cpp','transport-geometry.test.cpp','lyric-motion.test.cpp','window-mode.test.cpp')
+$standalone=@('json.test.cpp','outbox.test.cpp','cover-geometry.test.cpp','transport-geometry.test.cpp','lyric-motion.test.cpp','window-mode.test.cpp')
 foreach($src in $standalone){
  $exe=Join-Path $unitDir ([IO.Path]::ChangeExtension($src,'.exe'))
  & g++ -std=c++17 -Os -Wall -Wextra -Wno-misleading-indentation -DUNICODE -D_UNICODE (Join-Path $testsRoot $src) -o $exe -luser32 -lgdi32
@@ -24,7 +25,10 @@ foreach($src in $standalone){
 }
 
 Write-Output '=== Native host regression suites ==='
-if($CI){
+if($Offline){
+ & (Join-Path $testsRoot 'native.ps1') -Focus offline
+ & (Join-Path $testsRoot 'native.ps1') -Focus background-edge
+}elseif($CI){
  & (Join-Path $testsRoot 'native.ps1') -Focus ci
 }else{
  & (Join-Path $testsRoot 'native.ps1') -Focus all
