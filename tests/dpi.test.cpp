@@ -34,7 +34,7 @@ BOOL NativeTest::show(HWND window,int){
   require(std::abs(client.right-460*a.scale())<=1&&std::abs(client.bottom-130*a.scale())<=1,"physical window dimensions must use the current monitor DPI");
   FLOAT x=0,y=0;a.target->GetDpi(&x,&y);auto pixels=a.target->GetPixelSize();
   require(x==actual&&y==actual&&pixels.width==UINT(client.right)&&pixels.height==UINT(client.bottom),"render-target DPI and pixel dimensions update together");
-  auto&line=a.group(a.index);FLOAT font=0;check(line.main.value->GetFontSize(0,&font));
+  auto&line=a.group(a.index);FLOAT font=0;check(line.content->main.value->GetFontSize(0,&font));
   require(font==21&&std::abs(line.zoom.value(a.motionNow())-1)<.001,"focused lyric font keeps its DIP size");
   float top=line.y.value(a.motionNow()),bottom=top+line.renderedHeight(1);
   require(top>=a.viewportTop-.1f&&bottom<=a.viewportBottom+.1f,"focused original/translation fit inside the lyric viewport");

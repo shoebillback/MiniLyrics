@@ -2,6 +2,7 @@
 // Adapter Copyright (C) 2026 shoebillback, GPL-3.0-or-later.
 #pragma once
 #include <d3d11.h>
+#include <d2d1_1.h>
 #include <d3dcompiler.h>
 #include <cstdio>
 #include <cstring>
@@ -73,6 +74,28 @@ class Renderer {
  Ptr<ID3D11SamplerState>clampSampler,borderSampler;
  Ptr<ID3D11RasterizerState>rasterizer;
  Surface rotated,horizontal,blurred,output;
+ Ptr<ID2D1Bitmap1> sharedBitmap;
+ Ptr<ID3D11DeviceContext> immediate;
+
+ // Use a dedicated D2D bitmap, never the HWND back buffer. Holding a back
+ // buffer reference would prevent the window target from resizing.
+ void bindSharedOutput(ID2D1RenderTarget* target){
+  Ptr<ID2D1DeviceContext> dc;
+  ok(target->QueryInterface(IID_PPV_ARGS(dc.put())));
+  D2D1_BITMAP_PROPERTIES1 props{};
+  props.pixelFormat={DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED};
+  props.dpiX=props.dpiY=96;
+  props.bitmapOptions=D2D1_BITMAP_OPTIONS_TARGET;
+  ok(dc->CreateBitmap({W,H},nullptr,0,&props,sharedBitmap.put()));
+  Ptr<IDXGISurface> surface;
+  ok(sharedBitmap->GetSurface(surface.put()));
+  ok(surface->QueryInterface(IID_PPV_ARGS(output.texture.put())));
+  output.texture->GetDevice(device.put());
+  ok(device->CreateRenderTargetView(output.texture.get(),nullptr,output.rtv.put()));
+  // Record in isolation and restore Direct2D's state after submission.
+  ok(device->CreateDeferredContext(0,context.put()));
+  device->GetImmediateContext(immediate.put());
+ }
  Ptr<ID3D11Texture2D>readback[2],current,previous;Ptr<ID3D11ShaderResourceView>currentView,previousView;
  UINT indexCount=0;int writeSlot=0,pendingSlot=0;bool portrait=false,meshReady=false,hasPending=false;
  std::vector<uint8_t> compile(const char*entry,const char*profile,bool bypassCache=false){
@@ -148,14 +171,25 @@ class Renderer {
  }
  void bindQuad(){UINT stride=24,offset=0;auto vb=quad.get();context->IASetInputLayout(quadLayout.get());context->IASetVertexBuffers(0,1,&vb,&stride,&offset);context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);}
  public:
- Renderer(){
+ ID2D1Bitmap* sharedOutput()const{return sharedBitmap.get();}
+ explicit Renderer(ID2D1RenderTarget* target=nullptr){
+  if(target)bindSharedOutput(target);
+  else{
   D3D_FEATURE_LEVEL level;ok(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT|D3D11_CREATE_DEVICE_SINGLETHREADED,nullptr,0,D3D11_SDK_VERSION,device.put(),&level,context.put()));
+  }
   vertex(fullVS,"FullscreenVertex",&quadLayout);vertex(fillVS,"ArtworkFillVertex");vertex(rotateVS,"RotationVertex");vertex(meshVS,"PinchVertex",&meshLayout,true);
   pixel(rotatePS,"RotationPixel");pixel(horizontalPS,"BlurHorizontalPixel");pixel(verticalPS,"BlurVerticalPixel");pixel(meshPS,"PinchPixel");
   const float q[]={-1,-1,0,1,0,1,-1,1,0,1,0,0,1,1,0,1,1,0,-1,-1,0,1,0,1,1,1,0,1,1,0,1,-1,0,1,1,1};buffer(quad,q,sizeof(q),D3D11_BIND_VERTEX_BUFFER);buffer(constants,nullptr,sizeof(Constants),D3D11_BIND_CONSTANT_BUFFER);
   D3D11_SAMPLER_DESC s{};s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;s.MaxLOD=D3D11_FLOAT32_MAX;ok(device->CreateSamplerState(&s,clampSampler.put()));s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_BORDER;ok(device->CreateSamplerState(&s,borderSampler.put()));
   D3D11_RASTERIZER_DESC rs{};rs.FillMode=D3D11_FILL_SOLID;rs.CullMode=D3D11_CULL_NONE;rs.DepthClipEnable=TRUE;ok(device->CreateRasterizerState(&rs,rasterizer.put()));
-  surface(rotated);surface(horizontal);surface(blurred);surface(output);D3D11_TEXTURE2D_DESC rd{};output.texture->GetDesc(&rd);rd.BindFlags=0;rd.Usage=D3D11_USAGE_STAGING;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;for(int i=0;i<2;i++)ok(device->CreateTexture2D(&rd,nullptr,readback[i].put()));
+  surface(rotated);surface(horizontal);surface(blurred);
+  if(!target){
+   surface(output);
+   D3D11_TEXTURE2D_DESC rd{};
+   output.texture->GetDesc(&rd);
+   rd.BindFlags=0;rd.Usage=D3D11_USAGE_STAGING;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+   for(auto&slot:readback)ok(device->CreateTexture2D(&rd,nullptr,slot.put()));
+  }
   auto cb=constants.get();context->VSSetConstantBuffers(0,1,&cb);context->PSSetConstantBuffers(0,1,&cb);ID3D11SamplerState*samplers[]={clampSampler.get(),borderSampler.get()};context->PSSetSamplers(0,2,samplers);D3D11_VIEWPORT vp{0,0,float(W),float(H),0,1};context->RSSetViewports(1,&vp);context->RSSetState(rasterizer.get());
  }
  void artwork(const std::vector<uint8_t>&now,const std::vector<uint8_t>&old){texture(current,currentView,now);texture(previous,previousView,old);}
@@ -173,6 +207,13 @@ class Renderer {
   pass(horizontal,fullVS.get(),horizontalPS.get(),rotated.srv.get());context->Draw(6,0);pass(blurred,fullVS.get(),verticalPS.get(),horizontal.srv.get());context->Draw(6,0);
   pass(output,meshVS.get(),meshPS.get(),blurred.srv.get(),nullptr,true);UINT stride=24,offset=0;auto vb=mesh.get();context->IASetInputLayout(meshLayout.get());context->IASetVertexBuffers(0,1,&vb,&stride,&offset);context->IASetIndexBuffer(indices.get(),DXGI_FORMAT_R16_UINT,0);context->DrawIndexed(indexCount,0,0);
   ID3D11ShaderResourceView*empty[2]{};context->PSSetShaderResources(0,2,empty);context->OMSetRenderTargets(0,nullptr,nullptr);
+  if(sharedBitmap.get()){
+   Ptr<ID3D11CommandList> commands;
+   ok(context->FinishCommandList(TRUE,commands.put()));
+   immediate->ExecuteCommandList(commands.get(),TRUE);
+   ok(device->GetDeviceRemovedReason());
+   return true;
+  }
   context->CopyResource(readback[writeSlot].get(),output.texture.get());
   auto copyOut=[&](int slot){D3D11_MAPPED_SUBRESOURCE mapped{};ok(context->Map(readback[slot].get(),0,D3D11_MAP_READ,0,&mapped));pixels.resize(W*H*4);for(UINT y=0;y<H;y++)std::memcpy(pixels.data()+y*W*4,static_cast<uint8_t*>(mapped.pData)+y*mapped.RowPitch,W*4);context->Unmap(readback[slot].get(),0);};
   if(allowAsync&&!pixels.empty()){

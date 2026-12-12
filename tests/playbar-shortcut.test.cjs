@@ -17,10 +17,11 @@ test('playbar shortcut mounts between volume and more and follows the shared win
   };
   function node(){
     return {
-      attributes:{},
+      attributes:{},writes:0,
+      getAttribute(name){return this.attributes[name];},
       get isConnected(){return controls.includes(this);},
       remove(){const i=controls.indexOf(this);if(i!==-1)controls.splice(i,1);},
-      setAttribute(name,value){this.attributes[name]=value;}
+      setAttribute(name,value){this.writes++;this.attributes[name]=value;}
     };
   }
   function nativeControl(){
@@ -86,8 +87,10 @@ test('playbar shortcut mounts between volume and more and follows the shared win
     assert.equal(button.attributes['aria-pressed'],'true');
     assert.equal(button.title,'关闭 MiniLyrics 小窗');
 
+    const writes=button.writes;
     setControls();
     update();
+    assert.equal(button.writes,writes,"unchanged status does not rewrite accessibility attributes");
     assert.deepEqual(controls,[volume,button,more],'reuse one button when the host rebuilds the playbar');
     assert.equal(button.attributes['aria-pressed'],'true');
 

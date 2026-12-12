@@ -84,7 +84,7 @@ class FluidBackground {
  ColorFieldFallback fallback;
  soft_light::Renderer softLight;
  std::vector<uint8_t>current,previous;
- bool dirty=true,upload=true,failed=false,lastSoftLightFade=false;
+ bool dirty=true,upload=true,failed=false,lastSoftLightFade=false,shareUnavailable=false;
  int lastMode=-1,lastFps=0,gpuRecoveries=0;int64_t lastBucket=-1;
  double transitionAt=-1000;float viewWidth=360,viewHeight=130;
  float blend(double elapsed)const{return float(std::max(0.,std::min(1.,(elapsed-transitionAt)/500)));}
@@ -96,6 +96,14 @@ class FluidBackground {
  const char*backend(int mode)const{
   if(mode==SoftLightBackgroundMode)return "soft-light-cpu";
   return failed?"cpu-color-field-fallback":"d3d11-lyricify";
+ }
+ ID2D1Bitmap* sharedOutput()const{return gpu?gpu->sharedOutput():nullptr;}
+ void detachTarget(){
+  if(sharedOutput())releaseGpu();
+  shareUnavailable=false;
+ }
+ void releaseGpu(){
+  gpu.reset();gpuRecoveries=0;failed=false;gpuError.clear();upload=true;invalidate();
  }
  bool gpuReady()const{return bool(gpu)&&!failed;}
  void invalidate(){dirty=true;fallback.invalidate();}
@@ -111,8 +119,18 @@ class FluidBackground {
   softLight.setCover(p,w,h,elapsed,immediate&&!fade);
   fallback.setPalette(coverBackgroundPalette(p,w,h));upload=true;invalidate();
  }
- bool prepare(const BackgroundSettings&s,double elapsed,double position,bool allowAsync=false){
+ bool prepare(const BackgroundSettings&s,double elapsed,double position,bool allowAsync=false,ID2D1RenderTarget* target=nullptr){
   if(s.mode<=0||s.mode>SoftLightBackgroundMode)return false;int64_t bucket=int64_t(std::floor((std::max(0.,elapsed)+.000001)*s.fps/1000));
+  if(!target&&sharedOutput())releaseGpu();
+  if(target&&s.mode!=SoftLightBackgroundMode&&!failed&&!shareUnavailable&&!sharedOutput()){
+   try{
+    gpu=std::make_unique<lyricify::Renderer>(target);
+    dirty=upload=true;
+   }catch(const std::exception&){
+    // Drivers without interoperable surfaces retain the original backend.
+    shareUnavailable=true;
+   }
+  }
   const bool softLightFade=s.mode==SoftLightBackgroundMode&&softLight.coverFading(elapsed);
   // Render the final palette even when it lands in the last animation frame's time bucket.
   if(!dirty&&lastMode==s.mode&&lastFps==s.fps&&lastBucket==bucket&&lastSoftLightFade==softLightFade)return false;
@@ -121,7 +139,7 @@ class FluidBackground {
    dirty=false;lastMode=s.mode;lastFps=s.fps;lastBucket=bucket;lastSoftLightFade=softLightFade;++revision;
    return true;
   }
-  bool useAsync=allowAsync&&!dirty&&!upload&&lastMode==s.mode&&blend(elapsed)>=1.f&&!pixels.empty();
+  bool useAsync=!sharedOutput()&&allowAsync&&!dirty&&!upload&&lastMode==s.mode&&blend(elapsed)>=1.f&&!pixels.empty();
   bool updated=true;
   if(!failed){
    auto renderWithGpu=[&](bool asyncMode){if(!gpu)gpu=std::make_unique<lyricify::Renderer>();if(upload){gpu->artwork(current,previous);upload=false;}return gpu->draw(std::max(0.,position)/1000,blend(elapsed),s.mode,viewWidth,viewHeight,pixels,asyncMode);};

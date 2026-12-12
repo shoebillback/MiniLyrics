@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <unordered_map>
 #include <optional>
+#include <limits>
 #include <cwctype>
 #include "cover_geometry.hpp"
 #include "transport_geometry.hpp"
@@ -44,6 +45,7 @@ static std::wstring widen(const std::string&s){if(s.empty())return {};int n=Mult
 static std::string narrow(const std::wstring&s){if(s.empty())return {};int n=WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),nullptr,0,nullptr,nullptr);std::string out(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),&out[0],n,nullptr,nullptr);return out;}
 static std::wstring env(const wchar_t*name){DWORD n=GetEnvironmentVariableW(name,nullptr,0);if(!n)return {};std::wstring out(n,0);GetEnvironmentVariableW(name,&out[0],n);out.resize(n-1);return out;}
 static void check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("Windows graphics initialization failed ("+std::to_string(uint32_t(hr))+")");}
+#include "window_target.hpp"
 struct Word {std::wstring text;double time=0,duration=1;bool longNote=false,lineTail=false,emphasize=false;bool operator==(const Word&o)const{return text==o.text&&time==o.time&&duration==o.duration&&longNote==o.longNote&&lineTail==o.lineTail&&emphasize==o.emphasize;}};
 struct Line {std::wstring text,translation;double time=0,duration=0;std::vector<Word> words;bool isInterlude=false;bool operator==(const Line&o)const{return text==o.text&&translation==o.translation&&time==o.time&&duration==o.duration&&words==o.words&&isInterlude==o.isInterlude;}};
 struct Layout {Com<IDWriteTextLayout> value;float width=0,height=0;};
@@ -299,12 +301,34 @@ struct RowTexture {
 };
 
 struct Graphics {
- ID2D1RenderTarget*target=nullptr;Com<ID2D1SolidColorBrush> brush;Com<ID2D1LinearGradientBrush> gradient,sweepBrush,sweepFadeBrush,metaFadeBrush;Com<ID2D1Bitmap> cover,background;Com<ID2D1BitmapBrush> coverBrush,backgroundBrush;uint64_t backgroundRevision=0;UINT coverTargetSide=0;bool coverOpaque=true;
+ ID2D1RenderTarget*target=nullptr;Com<ID2D1SolidColorBrush> brush;Com<ID2D1LinearGradientBrush> gradient,sweepBrush,sweepFadeBrush,metaFadeBrush;Com<ID2D1Bitmap> cover,background;Com<ID2D1BitmapBrush> coverBrush,backgroundBrush;bool sharedBackground=false;uint64_t backgroundRevision=0;UINT coverTargetSide=0;bool coverOpaque=true;
  float sweepFadeHigh=-1.f;
  std::unordered_map<uint64_t,RowTexture> rowTextures;uint64_t textTick=0,rowTextureBuilds=0,glowTextureBuilds=0;
  size_t totalRowTextureBytes=0,maxAtlasBytes=4u*1024u*1024u,maxRowTextureBytes=32u*1024u*1024u;
  void clearRowTextures(){rowTextures.clear();totalRowTextureBytes=0;}
- void clear(){clearRowTextures();metaFadeBrush.reset();sweepFadeBrush.reset();sweepFadeHigh=-1.f;sweepBrush.reset();backgroundBrush.reset();background.reset();backgroundRevision=0;coverBrush.reset();cover.reset();coverTargetSide=0;coverOpaque=true;gradient.reset();brush.reset();target=nullptr;}
+ void clearBackground(){
+  backgroundBrush.reset();background.reset();sharedBackground=false;backgroundRevision=0;
+ }
+ void bindBackground(FluidBackground& source){
+  ID2D1Bitmap* shared=source.sharedOutput();
+  constexpr UINT stride=FluidBackground::width*4;
+  if(sharedBackground!=(shared!=nullptr)||(shared&&background.get()!=shared))clearBackground();
+  if(!background){
+   if(shared){
+    check(shared->QueryInterface(IID_PPV_ARGS(background.put())));
+    sharedBackground=true;
+   }else{
+    const auto size=D2D1::SizeU(FluidBackground::width,FluidBackground::height);
+    const auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
+    check(target->CreateBitmap(size,source.pixels.data(),stride,props,background.put()));
+   }
+   check(target->CreateBitmapBrush(background.get(),backgroundBrush.put()));
+  }else if(!shared&&backgroundRevision!=source.revision){
+   check(background->CopyFromMemory(nullptr,source.pixels.data(),stride));
+  }
+  backgroundRevision=source.revision;
+ }
+ void clear(){clearRowTextures();metaFadeBrush.reset();sweepFadeBrush.reset();sweepFadeHigh=-1.f;sweepBrush.reset();clearBackground();coverBrush.reset();cover.reset();coverTargetSide=0;coverOpaque=true;gradient.reset();brush.reset();target=nullptr;}
  void resize(float w,float h){if(gradient)gradient->SetEndPoint(D2D1::Point2F(w,h*.5f));}
  ID2D1LinearGradientBrush* ensureMetaFadeBrush(float fadeStart,float fadeEnd){
   if(!target)return nullptr;
@@ -723,13 +747,22 @@ class App {
  ModalFrames modalFrames;OwnerProcess ownerProcess;bool systemMoving=false,connectionStale=false;
  std::shared_ptr<CoverQueue> coverQueue;std::thread coverWorker;
  Com<ID2D1Factory> factory;Com<IDWriteFactory> textFactory;Com<IWICImagingFactory> imaging;
- Com<ID2D1HwndRenderTarget> target;Graphics graphics;Com<ID2D1RoundedRectangleGeometry> coverClip;
+ WindowTarget target;Graphics graphics;Com<ID2D1RoundedRectangleGeometry> coverClip;
  static constexpr unsigned MaxTargetLossRetries=3;
  unsigned targetLossRetries=0;
  Com<IDWriteTextFormat> mainFormat,secondaryFormat,metaFormat;
  Layout metaLayout,placeholder;int preludePreview=-1;std::map<int,LyricGroup>groups;InterludeAnimation preludeDots;LyricFlight flight;float secondaryRowHeight=0;
  std::vector<std::shared_ptr<LyricLayout>> lyricLayouts;
- size_t nextLayoutToWarm=0;
+ // Keep a small moving window of expensive DirectWrite layouts. Groups
+ // retain their own references during fast seeks. Scalar heights survive eviction.
+ static constexpr size_t WarmCount=48,CacheSlots=96;
+ size_t nextLayoutToWarm=0,warmEnd=0;
+ std::array<size_t,CacheSlots> layoutOwners{}; // index + 1, zero denotes empty
+ std::vector<std::pair<float,float>> measuredHeights;
+ void resetLayoutCache(){
+  lyricLayouts.clear();measuredHeights.clear();layoutOwners.fill(0);
+  nextLayoutToWarm=warmEnd=0;
+ }
  static constexpr UINT_PTR LayoutWarmupTimer=5;
  LyricClock indicatorMotion;double lastIndicatorTime=0;
  LyricClock motion;LineTrack hoverTrack{};bool transitionActive=false,snapRow=false,testWall=false,freezePlayback=false,layoutDirty=true,stagger=true;double testWallMs=0;int focusIndex=-999,lineCurve=0,wordMode=0,browseIndex=-1,wheelRemainder=0;double browseUntil=0;bool returnFromBrowse=false,manualTransition=false,manualLayoutPending=false;float viewportTop=32,viewportBottom=98,layoutAnchor=44,mainRowHeight=28;uint64_t groupSerial=0,layoutSerial=0,layoutChanges=0;
@@ -809,7 +842,7 @@ class App {
   currentFontSize=size;contextFontSize=::ContextFontSize*size/::CurrentFontSize;translationFontSize=::TranslationFontSize*size/::CurrentFontSize;
   mainRowHeight=layout(L"Ag",mainFormat.get()).height;secondaryRowHeight=0;
   flight=LyricFlight();groups.clear();focusIndex=-999;transitionActive=false;layoutDirty=true;snapRow=true;
-  lyricLayouts.clear();nextLayoutToWarm=0;graphics.clearRowTextures();
+  resetLayoutCache();graphics.clearRowTextures();
   placeholder=Layout();updatePlaceholders();save();update();scheduleLayoutWarmup();
  }
  void rebuildMeta(){
@@ -890,23 +923,36 @@ class App {
   }
   if(built->mainHeight<=0)built->mainHeight=mainRowHeight;
   built->subtitle=layout(line.translation,secondaryFormat.get());
+  auto&owner=layoutOwners[at%CacheSlots];
+  if(owner&&owner-1!=at&&owner<=lyricLayouts.size())lyricLayouts[owner-1].reset();
+  owner=at+1;
+  if(measuredHeights.size()!=lines.size())measuredHeights.resize(lines.size());
+  measuredHeights[at]={built->height(false),built->height(true)};
   cached=std::move(built);lineBuildCalls++;return cached;
  }
  void scheduleLayoutWarmup(){
   if(!hwnd)return;
-  if(renderVisible&&nextLayoutToWarm<lines.size())SetTimer(hwnd,LayoutWarmupTimer,15,nullptr);
+  const size_t focus=size_t(std::max(0,focusIndex));
+  const size_t start=std::min(focus>16?focus-16:0,lines.size()>WarmCount?lines.size()-WarmCount:0);
+  const size_t end=std::min(lines.size(),start+WarmCount);
+  if(end!=warmEnd||nextLayoutToWarm<start){
+   // Advance only over the newly exposed tail during normal playback.
+   if(end<warmEnd||nextLayoutToWarm<start)nextLayoutToWarm=start;
+   warmEnd=end;
+  }
+  if(renderVisible&&nextLayoutToWarm<warmEnd)SetTimer(hwnd,LayoutWarmupTimer,15,nullptr);
   else KillTimer(hwnd,LayoutWarmupTimer);
  }
  void warmLyricLayouts(){
-  if(!renderVisible||closing||nextLayoutToWarm>=lines.size()){KillTimer(hwnd,LayoutWarmupTimer);return;}
+  if(!renderVisible||closing||nextLayoutToWarm>=warmEnd){KillTimer(hwnd,LayoutWarmupTimer);return;}
   if(seekPending||!flight.rows.empty()||resizing||systemMoving)return;
   // WM_TIMER lets painting and input take priority. Yield after a small batch.
   const double deadline=nowMs()+2;
-  for(int count=0;count<8&&nextLayoutToWarm<lines.size();++count){
+  for(int count=0;count<8&&nextLayoutToWarm<warmEnd;++count){
    cachedLayout(nextLayoutToWarm++);
    if(nowMs()>=deadline)break;
   }
-  if(nextLayoutToWarm>=lines.size())KillTimer(hwnd,LayoutWarmupTimer);
+  if(nextLayoutToWarm>=warmEnd)KillTimer(hwnd,LayoutWarmupTimer);
  }
  LyricGroup& group(int at){
   const auto&content=cachedLayout(at);const auto&line=content->model;
@@ -964,7 +1010,8 @@ class App {
   std::vector<float> heights(lines.size()),prefix(lines.size()+1),sourcePrefix(lines.size()+1);auto bounds=sourceBrowse?browseBounds():std::make_pair(-1,-1);float context=contextFontSize/currentFontSize;
   for(size_t i=0;i<lines.size();i++){
    const auto&cached=lyricLayouts[i];const bool translated=translation&&!lines[i].translation.empty();
-   heights[i]=cached?cached->height(translated):mainRowHeight+(translated?TranslationGap+secondaryRowHeight:0);
+   float measured=i<measuredHeights.size()?(translated?measuredHeights[i].second:measuredHeights[i].first):0;
+   heights[i]=cached?cached->height(translated):measured>0?measured:mainRowHeight+(translated?TranslationGap+secondaryRowHeight:0);
    const float step=heights[i]*context+GroupGap;prefix[i+1]=prefix[i]+step;sourcePrefix[i+1]=sourcePrefix[i]+(!sourceBrowse||(int(i)>=bounds.first&&int(i)<=bounds.second)?step:0);
   }
   auto previous=std::move(flight);auto previousPhase=previous.phase(now);flight=LyricFlight();flight.rows.resize(lines.size());flight.focus=desired;flight.playbackIndex=playbackIndex;flight.curve=lineCurve;flight.stagger=stagger&&desired!=sourceFocus;flight.prelude=playbackIndex<0;int direction=desired>=sourceFocus?1:-1;
@@ -978,13 +1025,28 @@ class App {
   }
  }
  void applyFlight(double now){
-  auto phase=flight.phase(now);std::vector<int>wanted;wanted.reserve(32);auto add=[&](int id){if(id>=0&&id<int(lines.size())&&wanted.size()<32&&std::find(wanted.begin(),wanted.end(),id)==wanted.end())wanted.push_back(id);};
-  for(size_t i=0;i<flight.rows.size();i++){auto&r=flight.rows[i];r.point=flight.sample(r,phase);if(r.point.y+r.height*r.point.zoom>=viewportTop&&r.point.y<=viewportBottom)add(int(i));}
-  for(size_t i=0;i<flight.rows.size();i++){const auto&r=flight.rows[i];if(r.point.y+r.height*r.point.zoom>=viewportTop-mainRowHeight*2&&r.point.y<=viewportBottom+mainRowHeight*2)add(int(i));}
+  auto phase=flight.phase(now);
+  // Preserve the visible-first ordering and cap without scanning every row twice.
+  std::array<int,32> margin{};size_t count=0;
+  std::array<int,32> ids{};size_t used=0;
+  for(size_t i=0;i<flight.rows.size();++i){
+   auto&r=flight.rows[i];r.point=flight.sample(r,phase);
+   float top=r.point.y,bottom=top+r.height*r.point.zoom;
+   if(bottom>=viewportTop&&top<=viewportBottom){if(used<ids.size())ids[used++]=int(i);}
+   else if(count<margin.size()&&bottom>=viewportTop-mainRowHeight*2&&top<=viewportBottom+mainRowHeight*2)margin[count++]=int(i);
+  }
+  for(size_t i=0;i<count&&used<ids.size();++i)ids[used++]=margin[i];
+  auto add=[&](int id){
+   if(id>=0&&id<int(lines.size())&&used<ids.size()&&std::find(ids.begin(),ids.begin()+used,id)==ids.begin()+used)ids[used++]=id;
+  };
   add(flight.focus);add(flight.playbackIndex);
-  for(auto it=groups.begin();it!=groups.end();)if(std::find(wanted.begin(),wanted.end(),it->first)==wanted.end())it=groups.erase(it);else ++it;
+  const auto end=ids.begin()+used;
+  for(auto it=groups.begin();it!=groups.end();){
+   if(std::find(ids.begin(),end,it->first)==end)it=groups.erase(it);
+   else ++it;
+  }
   auto interludeBounds=browseBounds();
-  for(int id:wanted){auto&g=group(id);const auto&p=flight.rows[id].point;g.y.snap(p.y);g.zoom.snap(p.zoom);g.mainAlpha.snap(p.mainAlpha);g.subAlpha.snap(p.subAlpha);g.opacity=p.opacity;g.placed=true;g.active=id==index;g.middleInterlude=interludeBounds.first>=0&&id>interludeBounds.first&&id<interludeBounds.second&&isInterlude(g);}
+  for(auto it=ids.begin();it!=end;++it){int id=*it;auto&g=group(id);const auto&p=flight.rows[id].point;g.y.snap(p.y);g.zoom.snap(p.zoom);g.mainAlpha.snap(p.mainAlpha);g.subAlpha.snap(p.subAlpha);g.opacity=p.opacity;g.placed=true;g.active=id==index;g.middleInterlude=interludeBounds.first>=0&&id>interludeBounds.first&&id<interludeBounds.second&&isInterlude(g);}
   focusIndex=flight.focus;layoutAnchor=lyricAnchor()+(flight.prelude?mainRowHeight+GroupGap:0);layoutDirty=false;
   // Keep layout work from consuming the first frames of the transition.
   if(flight.firstFrame){flight.started=animationWall();flight.firstFrame=false;}
@@ -1041,6 +1103,7 @@ class App {
    }else{g.y.snap(target);g.zoom.snap(groupScale(n,desired));}
   }
   layoutAnchor=newAnchor;focusIndex=desired;
+  if(lines.size()>WarmCount&&flight.rows.empty())scheduleLayoutWarmup();
   for(auto it=groups.begin();it!=groups.end();){
    bool keep=std::find(wanted.begin(),wanted.end(),it->first)!=wanted.end();float y=it->second.y.value(now);
    if(!keep&&(!animate||!it->second.y.active(now)||y+it->second.renderedHeight(it->second.zoom.value(now))<viewportTop-8||y>viewportBottom+8))it=groups.erase(it);else ++it;
@@ -1081,13 +1144,13 @@ class App {
   }
   layoutDirty=true;return true;
  }
+ void discardTarget(){fluid.detachTarget();graphics.clear();target.reset();}
  void ensureTarget(){
   RECT rect{};GetClientRect(hwnd,&rect);auto size=D2D1::SizeU(std::max(1L,rect.right),std::max(1L,rect.bottom));
   // Resize discards the back buffer. Pair it with a full draw in the same paint.
-  if(target){auto old=target->GetPixelSize();if((old.width!=size.width||old.height!=size.height)&&FAILED(target->Resize(size))){graphics.clear();target.reset();}}
-  if(!target){auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE,D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN,D2D1_ALPHA_MODE_UNKNOWN),dpi,dpi);
-   HRESULT hr=factory->CreateHwndRenderTarget(props,D2D1::HwndRenderTargetProperties(hwnd,D2D1::SizeU(std::max(1L,rect.right),std::max(1L,rect.bottom)),D2D1_PRESENT_OPTIONS_IMMEDIATELY),target.put());hardware=SUCCEEDED(hr);
-   if(FAILED(hr)){props.type=D2D1_RENDER_TARGET_TYPE_SOFTWARE;check(factory->CreateHwndRenderTarget(props,D2D1::HwndRenderTargetProperties(hwnd,D2D1::SizeU(std::max(1L,rect.right),std::max(1L,rect.bottom)),D2D1_PRESENT_OPTIONS_IMMEDIATELY),target.put()));}
+  if(target){auto old=target->GetPixelSize();if((old.width!=size.width||old.height!=size.height)&&!target.resize(size)){discardTarget();}}
+  if(!target){
+   hardware=target.create(factory.get(),hwnd,size,dpi);
    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
   }if(!graphics.target)graphics.init(target.get(),bgA,bgB,cover,width,height,coverDisplayPixels());
  }
@@ -1374,16 +1437,27 @@ class App {
   if(m["animated"].kind==Json::Bool)next.animated=m["animated"].b();
   if(m["speed"].kind==Json::Number)next.speed=clamp(m["speed"].n(),.25,3);
   if(m["fps"].kind==Json::Number)next.fps=backgroundFrameRate(int(m["fps"].n()));
-  if(next==background)return false;background=next;fluid.invalidate();return true;
+  if(next==background)return false;
+  if(next.mode==0||next.mode==SoftLightBackgroundMode){
+   if(graphics.sharedBackground||!next.mode)graphics.clearBackground();
+   fluid.releaseGpu();
+  }
+  background=next;fluid.invalidate();return true;
+ }
+ void prepareBackground(ID2D1RenderTarget* live){
+  if(!background.mode)return;
+  // Freeze during live sizing. Render once at the final dimensions.
+  if(resizing&&live&&graphics.background)return;
+  const double wall=animationWall();
+  fluid.setSize(width,height);
+  fluid.prepare(background,backgroundClock.time(wall),backgroundClock.position(wall),
+                live&&backgroundAnimating(),target.flip()?live:nullptr);
  }
  void drawBackground(Graphics&g,const D2D1_ROUNDED_RECT&card){
   if(background.mode==0){g.target->FillRoundedRectangle(card,g.gradient.get());return;}
-  // Reuse the last texture while sizing; pending cover/settings changes and
-  // the final dimensions are applied after mouse capture ends.
-  bool liveWindow=(g.target==target.get())&&backgroundAnimating()&&!resizing;
-  if(!resizing||fluid.pixels.empty()){double wall=animationWall();fluid.setSize(width,height);fluid.prepare(background,backgroundClock.time(wall),backgroundClock.position(wall),liveWindow);}
-  if(!g.background){check(g.target->CreateBitmap(D2D1::SizeU(FluidBackground::width,FluidBackground::height),fluid.pixels.data(),FluidBackground::width*4,D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED)),g.background.put()));check(g.target->CreateBitmapBrush(g.background.get(),D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_CLAMP,D2D1_EXTEND_MODE_CLAMP,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR),g.backgroundBrush.put()));g.backgroundRevision=fluid.revision;}
-  else if(g.backgroundRevision!=fluid.revision){check(g.background->CopyFromMemory(nullptr,fluid.pixels.data(),FluidBackground::width*4));g.backgroundRevision=fluid.revision;}
+  // Offscreen captures use their own software target.
+  if(g.target!=target.get())prepareBackground(nullptr);
+  g.bindBackground(fluid);
   g.backgroundBrush->SetTransform(D2D1::Matrix3x2F::Scale(width/FluidBackground::width,height/FluidBackground::height));g.target->FillRoundedRectangle(card,g.backgroundBrush.get());
  }
  void drawLyricGlowsAt(Graphics&g,double time,double now){
@@ -1502,13 +1576,39 @@ class App {
  }
  void schedule(){
   if(!renderVisible){stopFrames();return;}
-  double time=current()+offset,next=200;bool active=manualTransition||(playing&&valid&&(transitionActive||lyricView()==LyricView::Prelude));
-  if(playing&&valid&&!untimed&&index+1<int(lines.size())){next=std::min(next,std::max(1.,lines[index+1].time-time));if(browseIndex<0&&stagger&&focusIndex<=index)next=std::min(next,std::max(1.,lines[index+1].time-time-200));}
-  if(playing&&valid&&!untimed)for(const auto&item:groups){const auto&g=item.second;if(!groupVisible(g,motionNow(),item.first,time))continue;const auto&line=g.content->model;
-   if(indicatorVisible(g,item.first,time))active=true;
-   if(g.active)for(const auto&word:line.words){if(time>=word.time&&time<word.time+word.duration+150)active=true;else if(word.time>time)next=std::min(next,word.time-time);}
-   if(hasLongNoteGlow(g,item.first,time))active=true;
-   if(canScroll(item.first)&&((g.content->glyphs.empty()&&rowWidth(g)*g.zoom.value(motionNow())>width-textX-12)||(g.translated&&g.content->subtitle.width*g.zoom.value(motionNow())>width-textX-12))){double begin=line.time+900,end=begin+std::max(1200.,(line.duration>0?line.duration:4000)-1600);if(time<begin)next=std::min(next,begin-time);else if(time<end)active=true;}
+  const double time=current()+offset;
+  // A plain, settled line has no periodic work. Keep the progress bar
+  // and manual browsing cadence, and wake exactly at the next cue.
+  const bool settled=index>=0&&index<int(lines.size())&&!untimed&&browseIndex<0&&!hover
+      &&lines[index].words.empty()&&!isInterlude(lines[index]);
+  double next=settled?std::numeric_limits<double>::infinity():200.;
+  bool active=manualTransition||(playing&&valid&&(transitionActive||lyricView()==LyricView::Prelude));
+  if(playing&&valid&&!untimed){
+   if(index>=-1&&index+1<int(lines.size())){
+    const double until=lines[index+1].time-time;
+    const bool lookAhead=browseIndex<0&&stagger&&focusIndex<=index;
+    next=std::min(next,std::max(1.,until-(lookAhead?200.:0.)));
+   }
+   const double now=motionNow();
+   for(const auto&item:groups){
+    const auto&g=item.second;
+    if(!groupVisible(g,now,item.first,time))continue;
+    const auto&line=g.content->model;
+    if(indicatorVisible(g,item.first,time)||hasLongNoteGlow(g,item.first,time,now))active=true;
+    if(g.active)for(const auto&word:line.words){
+     if(time>=word.time&&time<word.time+word.duration+150)active=true;
+     else if(word.time>time)next=std::min(next,word.time-time);
+    }
+    if(!canScroll(item.first))continue;
+    const float zoom=g.zoom.value(now),available=width-textX-12;
+    const bool scrollMain=g.content->glyphs.empty()&&rowWidth(g)*zoom>available;
+    const bool scrollSub=g.translated&&g.content->subtitle.width*zoom>available;
+    if(scrollMain||scrollSub){
+     const double begin=line.time+900,end=begin+std::max(1200.,(line.duration>0?line.duration:4000)-1600);
+     if(time<begin)next=std::min(next,begin-time);
+     else if(time<end)active=true;
+    }
+   }
   }
   const bool hoverAnimating=hoverTrack.active(animationWall());
   bool flying=!flight.rows.empty(),coverAnimating=coverSince>=0&&nowMs()-coverSince<250;active=active||coverAnimating||flying||hoverAnimating;
@@ -1516,9 +1616,10 @@ class App {
   bool run=flying||manualTransition||backgroundFade||hoverAnimating||(playing&&valid&&((!untimed&&!lines.empty())||hover||coverAnimating||backgroundActive));
   double wanted=active?1000./(fps==60?60:30):std::max(1.,next);
   if(backgroundActive||backgroundFade)wanted=std::min(wanted,1000./background.fps);
-  if(!run){stopFrames();return;}
+  if(!run||!std::isfinite(wanted)){stopFrames();return;}
+  wanted=std::min(wanted,60000.); // Bound waits for malformed timestamps.
   if(frameTimer&&(!systemMoving||modalFrames.active())){
-   bool same=frameRunning&&std::abs(framePeriod-wanted)<.001;if(same&&frameArmed)return;
+   bool same=frameRunning&&wanted<=200&&std::abs(framePeriod-wanted)<.001;if(same&&frameArmed)return;
    double now=nowMs();if(!same||frameDeadline<=0)frameDeadline=now+wanted;else{frameDeadline+=wanted;if(now-frameDeadline>wanted*2)frameDeadline=now+wanted;}
    LARGE_INTEGER due;due.QuadPart=-LONGLONG(std::max(.2,frameDeadline-now)*10000);
    if(SetWaitableTimer(frameTimer,&due,0,nullptr,nullptr,FALSE)){frameArmed=true;frameRunning=true;framePeriod=wanted;intervalMs=UINT(std::ceil(wanted));return;}
@@ -1588,13 +1689,21 @@ class App {
  void finishDraw(HRESULT hr){
   if(SUCCEEDED(hr)){targetLossRetries=0;return;}
   if(hr!=static_cast<HRESULT>(D2DERR_RECREATE_TARGET)){error="draw-failed";return;}
-  graphics.clear();target.reset();
+  discardTarget();
   if(renderVisible&&targetLossRetries<MaxTargetLossRetries){++targetLossRetries;InvalidateRect(hwnd,nullptr,FALSE);}
  }
  void paint(){
   PAINTSTRUCT ps{};BeginPaint(hwnd,&ps);HRESULT hr=S_OK;bool drew=false;
-  if(renderVisible)try{ensureTarget();renderCalls++;target->BeginDraw();draw(graphics);hr=target->EndDraw();drew=true;}
-  catch(...){graphics.clear();target.reset();error="render-target-failed";}
+  if(renderVisible)try{
+   ensureTarget();
+   prepareBackground(target.get());
+   ++renderCalls;
+   target->BeginDraw();
+   draw(graphics);
+   hr=target.finish();
+   drew=true;
+  }
+  catch(...){discardTarget();error="render-target-failed";}
   EndPaint(hwnd,&ps);
   if(drew)finishDraw(hr);
  }
@@ -1610,6 +1719,8 @@ class App {
  Json state(const std::string&type,bool accepted=true){
   Json j=Json::obj();j["type"]=type;j["accepted"]=accepted;j["songId"]=songId;j["lyricCount"]=int(lines.size());j["lyricStatus"]=lyricMode;j["hasClock"]=hasClock;j["revision"]=revision;j["positionMs"]=current();j["playing"]=playing;j["clockValid"]=valid;j["seekPending"]=seekPending;j["seekRequest"]=double(seekRequest);j["error"]=error;j["connectionStale"]=connectionStale;j["ownerMonitored"]=ownerProcess.monitored();
   const bool softLight=background.mode==SoftLightBackgroundMode;
+  j["flipModel"]=target.flip();
+  j["sharedBackgroundTexture"]=fluid.sharedOutput()!=nullptr;
   j["backgroundBackend"]=fluid.backend(background.mode);j["backgroundGpuReady"]=!softLight&&fluid.gpuReady();
   if(!softLight&&!fluid.gpuError.empty())j["backgroundGpuError"]=fluid.gpuError;
   if(type=="background-state")j["background"]=backgroundState();
@@ -1687,7 +1798,7 @@ class App {
    const bool metaChanged=id!=songId||nextTitle!=title||nextArtist!=artist;
    if(id!=songId){
     KillTimer(hwnd,LayoutWarmupTimer);nextLayoutToWarm=0;
-    flight=LyricFlight();stopBrowsing();songId=id;groups.clear();lyricLayouts.clear();graphics.clearRowTextures();
+    flight=LyricFlight();stopBrowsing();songId=id;groups.clear();resetLayoutCache();graphics.clearRowTextures();
     focusIndex=-999;layoutDirty=true;snapRow=true;cancelSeek();lines.clear();nextVocalTimes.clear();lyricMode="waiting";untimed=false;hasClock=false;updatePlaceholders();index=-999;position=0;revision=0;valid=false;liked=false;likeAvailable=false;error.clear();
    }
    title=nextTitle;artist=nextArtist;duration=std::max(0.,m["duration"].n());
@@ -1713,10 +1824,13 @@ class App {
    if(!nextUntimed)std::stable_sort(next.begin(),next.end(),[](const Line&a,const Line&b){return a.time<b.time;});
    bool contentChanged=next!=lines||nextUntimed!=untimed;
    if(contentChanged){if(nextUntimed!=untimed){stopBrowsing();focusIndex=-999;snapRow=true;}untimed=nextUntimed;bool same=index>=0&&index<int(lines.size())&&index<int(next.size())&&lines[index].time==next[index].time&&lines[index].text==next[index].text;
+    measuredHeights.resize(next.size());
+    for(size_t i=0;i<next.size();++i)
+     if(i>=lines.size()||!(lines[i]==next[i]))measuredHeights[i]={};
     flight=LyricFlight();lines=std::move(next);rebuildNextVocalTimes();layoutDirty=true;if(!same)snapRow=true;
     lyricLayouts.resize(lines.size());
     for(size_t i=0;i<lyricLayouts.size();++i)if(lyricLayouts[i]&&!(lyricLayouts[i]->model==lines[i]))lyricLayouts[i].reset();
-    nextLayoutToWarm=0;
+    nextLayoutToWarm=warmEnd=0;
    }
    if(contentChanged||modeChanged)updatePlaceholders();
    revision=m["revision"].n();error.clear();update();if(contentChanged)scheduleLayoutWarmup();report("lyrics-ack");
@@ -1929,7 +2043,7 @@ class App {
    if(ready==WAIT_FAILED)break;if(frameTimer&&ready==WAIT_OBJECT_0){frameArmed=false;update();}
    while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT){quit=true;break;}TranslateMessage(&message);DispatchMessageW(&message);}
   }
-  modalFrames.stop();if(frameTimer){CancelWaitableTimer(frameTimer);CloseHandle(frameTimer);frameTimer=nullptr;}bridge.reset();graphics.clear();target.reset();return 0;
+  modalFrames.stop();if(frameTimer){CancelWaitableTimer(frameTimer);CloseHandle(frameTimer);frameTimer=nullptr;}bridge.reset();discardTarget();return 0;
  }
 };
 

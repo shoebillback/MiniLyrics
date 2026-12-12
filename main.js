@@ -734,9 +734,9 @@ const MINILYRICS_VERSION="0.9.11";
   function findFavoriteButton(){
     try{return document.querySelector?.(FAVORITE_BUTTON_SELECTOR)??null;}catch{return null;}
   }
-  function readLikeState(){
+  function readLikeState(observed){
     if(!song.id)return {available:false,liked:false,button:null};
-    const btn=findFavoriteButton();
+    const btn=observed?.isConnected&&observed===likeTarget?observed:findFavoriteButton();
     if(!btn||btn.disabled||btn.getAttribute?.('aria-disabled')==='true')return {available:false,liked:false,button:null};
     const icon=btn.querySelector?.('[role="img"], svg');
     const labels=[btn.getAttribute?.('aria-label'),icon?.getAttribute?.('aria-label'),icon?.getAttribute?.('title'),icon?.querySelector?.('title')?.textContent].filter(Boolean).join(' ');
@@ -762,16 +762,16 @@ const MINILYRICS_VERSION="0.9.11";
     likeObserver=new MutationObserver(()=>{
       if(scheduled||socket?.readyState!==1)return;
       scheduled=true;
-      Promise.resolve().then(()=>{scheduled=false;if(!stopped&&socket?.readyState===1)sendLike();});
+      Promise.resolve().then(()=>{scheduled=false;if(!stopped&&socket?.readyState===1&&btn===likeTarget)sendLike(false,btn);});
     });
     try{
       likeObserver.observe(btn,{attributes:true,subtree:true,attributeFilter:['class','aria-pressed','aria-label','aria-disabled','disabled','title']});
       likeTarget=btn;
     }catch{disconnectLikeObserver();}
   }
-  function sendLike(force=false){
+  function sendLike(force=false,observed=null){
     if(socket?.readyState!==1)return;
-    const next=readLikeState();
+    const next=readLikeState(observed);
     if(next.button)watchLikeButton(next.button);
     else disconnectLikeObserver();
     if(!force&&likeState.songId===song.id&&likeState.available===next.available&&likeState.liked===next.liked)return;
@@ -1087,9 +1087,11 @@ const MINILYRICS_VERSION="0.9.11";
     const idle=status==='小窗未启动'||status==='小窗已关闭'||status==='小窗未连接，请先打开小窗';
     const label=connected?'关闭 MiniLyrics 小窗':opening?'正在打开 MiniLyrics 小窗…':windowSession?'重新连接 MiniLyrics 小窗':
       idle?'打开 MiniLyrics 小窗':'小窗连接异常，点击重试';
-    shortcutButton.title=label;
-    shortcutButton.setAttribute('aria-pressed',String(connected));
-    shortcutButton.setAttribute('aria-disabled',String(opening));
+    if(shortcutButton.title!==label)shortcutButton.title=label;
+    if(shortcutButton.getAttribute?.('aria-pressed')!==String(connected))
+      shortcutButton.setAttribute('aria-pressed',String(connected));
+    if(shortcutButton.getAttribute?.('aria-disabled')!==String(opening))
+      shortcutButton.setAttribute('aria-disabled',String(opening));
   }
   function findShortcutAnchor(){
     for(const footer of document.querySelectorAll('footer')){
@@ -1159,7 +1161,7 @@ const MINILYRICS_VERSION="0.9.11";
   function refreshStatus(initial=false){
     refreshShortcut();
     if(!statusView||(!initial&&statusView.isConnected===false))return;
-    if(retryLyricsButton)retryLyricsButton.disabled=!canRetryLyrics();
+    if(retryLyricsButton){const disabled=!canRetryLyrics();if(retryLyricsButton.disabled!==disabled)retryLyricsButton.disabled=disabled;}
     const state=playerAdapter?.getDiagnostics?.()?.streamState,labels={'waiting-player':'播放器未就绪','waiting-subscription':'等待播放器初始化','subscription-lost':'播放同步已中断','waiting-progress':'等待实际播放进度','events-filtered':'收到进度但未接受','progress-stalled':'播放进度已中断','progress-live':'进度正常','progress-paused':'播放已暂停'};
     const count=publishedLyrics?.lines.length??0;
     const text=status+' · 进度：'+(labels[state]??(player?'网易云播放器':'等待 网易云播放器'))+' · '+Math.floor(live()/1000)+' 秒 · '+lyricStatus[lyricState.mode]+' · '+count+' 行 · 小窗确认：'+(confirmedLyricCount??'待回报');if(statusView.textContent!==text)statusView.textContent=text;
