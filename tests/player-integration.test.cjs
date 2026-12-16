@@ -116,3 +116,50 @@ test('late acknowledgement from a replaced seek does not confirm or cancel the n
   assert.equal(lastClock.seekRequest,4);assert.equal(lastClock.seekState,'failed');
  }finally{f.dispose();}
 });
+
+test('reopening after retry exhaustion rebinds each native event once and restores cached lyrics',async()=>{
+ let offline=false;
+ const f=fixture({actualPlayer:true,socketBehavior:()=>offline?'refuse':null});
+ const checkBindings=count=>{
+  for(const event of ['PlayProgress','Seek','PlayState'])
+   assert.equal(f.nativeEvents.get('audioplayer.'+event)?.size,count,event);
+ };
+ try{
+  await f.open();await new Promise(setImmediate);checkBindings(1);
+  offline=true;f.closeSocket();
+  for(let i=0;i<10;i++){f.advance(i?2000:1000);await new Promise(setImmediate);}
+  checkBindings(0);
+  const before=f.sent.length,requests=f.lyricRequests.length;
+  offline=false;await f.open();await new Promise(setImmediate);checkBindings(1);
+  assert.equal(f.launches.length,1);
+  assert.equal(f.lyricRequests.length,requests);
+  assert.ok(f.sent.slice(before).some(m=>m.type==='lyrics'&&m.songId==='local-a'&&m.lines.length));
+ }finally{f.dispose();}
+});
+
+test('control flow bundle: first seek starts normally and bootstrap progress cannot confirm the target',async()=>{
+ const f=fixture({actualPlayer:true,coldPlayer:true});try{
+  await f.open();f.setSeek(ms=>f.emitNativeSeek(ms/1000,'seek','local-a'));
+  f.seek(50000);assert.deepEqual(f.controls,['play']);assert.equal(f.nativeInitializations(),1);assert.equal(f.diagnostics().seekPending,true);
+  emitNative(f,'PlayProgress','local-a',0);assert.equal(f.diagnostics().seekPending,true,'initial playback position is not seek confirmation');
+  await Promise.resolve();assert.equal(f.diagnostics().seekPending,false);assert.equal(f.diagnostics().positionMs,50000);
+  emitNative(f,'PlayProgress','local-a',51);assert.equal(f.diagnostics().positionMs,51000);assert.equal(f.diagnostics().valid,true);
+ }finally{f.dispose();}
+});
+
+test('control flow bundle: toggle uses the original state and loaded paused seeks stay paused',async()=>{
+ const f=fixture({actualPlayer:true});try{
+  await f.open();emitNative(f,'PlayState','local-a','pause',2);assert.equal(f.diagnostics().playing,false);
+  f.command('play');assert.deepEqual(f.controls,['pause'],'the original model decides while the widget has a stale pause flag');
+  f.setSeek(ms=>f.emitNativeSeek(ms/1000,'seek','local-a'));f.seek(30000);
+  assert.deepEqual(f.controls,['pause']);assert.equal(f.diagnostics().playing,false);assert.equal(f.diagnostics().positionMs,30000);
+ }finally{f.dispose();}
+});
+
+test('control flow bundle: close cancels a startup follow-up before delayed initialization finishes',async()=>{
+ const f=fixture({actualPlayer:true,coldPlayer:true,deferStartup:true});try{
+  await f.open();f.seek(50000);assert.equal(f.diagnostics().seekPending,true);assert.deepEqual(f.seeks,[]);
+  f.configControl('miniLyrics-close').onclick();f.completeNativeStartup();await Promise.resolve();
+  assert.deepEqual(f.seeks,[50000],'only the original queued startup position is applied; no later MiniLyrics seek');
+ }finally{f.dispose();}
+});

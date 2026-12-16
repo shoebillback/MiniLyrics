@@ -71,3 +71,26 @@ test('explicit close after ten refusals retires the old host with its saved toke
   assert.equal(f.storage.has(sessionKey),false);
  }finally{f.dispose();}
 });
+
+test('exhausted retries release subscriptions and resume cancelled lyrics for the same track',async()=>{
+ let dead=false,hold=true;
+ const f=fixture({socketBehavior:()=>dead?'refuse':null,fetchLyrics:()=>hold?new Promise(()=>{}):{code:200,lrc:{lyric:'[00:00]recovered'}}});
+ try{
+  await f.open();dead=true;f.closeSocket();
+  for(let i=0;i<9;i++){f.advance(i?2000:1000);await new Promise(setImmediate);}
+  // A new song just before the final attempt leaves an active request.
+  f.setInfo({...f.info(),trackId:'local-b',ncmId:456});
+  f.emitTimeline(11000);await new Promise(setImmediate);
+  const pending=f.lyricRequests.at(-1);
+  assert.equal(pending.id,'456');assert.equal(pending.signal.aborted,false);
+  f.advance(2000);await new Promise(setImmediate);
+  assert.equal(f.apiEvents.size,0);assert.ok(pending.signal.aborted);
+  const count=f.lyricRequests.length;
+  f.emitTimeline(12000);f.advance(10000);await new Promise(setImmediate);
+  assert.equal(f.lyricRequests.length,count);
+  dead=false;hold=false;await f.open();await new Promise(setImmediate);
+  assert.equal(f.launches.length,1);
+  assert.equal(f.lyricRequests.length,count+1);
+  assert.ok(f.sent.some(m=>m.type==='lyrics'&&m.songId==='local-b'&&m.lines[0]?.text==='recovered'));
+ }finally{f.dispose();}
+});

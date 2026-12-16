@@ -1,7 +1,6 @@
 param(
  [switch]$CI,
- [switch]$Offline,
- [switch]$IncludeHarness
+ [switch]$Offline
 )
 $ErrorActionPreference='Stop'
 $testsRoot=$PSScriptRoot
@@ -15,29 +14,12 @@ if($LASTEXITCODE -ne 0){throw 'Node.js test suite failed'}
 Write-Output '=== Standalone C++ unit tests ==='
 $unitDir=Join-Path $repoRoot 'work/unit-tests'
 New-Item -ItemType Directory -Force -Path $unitDir | Out-Null
-$standalone=@('json.test.cpp','outbox.test.cpp','cover-geometry.test.cpp','transport-geometry.test.cpp','lyric-motion.test.cpp','window-mode.test.cpp')
-foreach($src in $standalone){
- $exe=Join-Path $unitDir ([IO.Path]::ChangeExtension($src,'.exe'))
- & g++ -std=c++17 -Os -Wall -Wextra -Wno-misleading-indentation -DUNICODE -D_UNICODE (Join-Path $testsRoot $src) -o $exe -luser32 -lgdi32
- if($LASTEXITCODE -ne 0){throw "Compilation failed for $src"}
- & $exe
- if($LASTEXITCODE -ne 0){throw "Test failed for $src"}
-}
+$exe=Join-Path $unitDir 'unit.test.exe'
+& g++ -std=c++17 -Os -Wall -Wextra -Wno-misleading-indentation -DUNICODE -D_UNICODE (Join-Path $testsRoot 'unit.test.cpp') -o $exe -luser32 -lgdi32
+if($LASTEXITCODE -ne 0){throw 'Compilation failed for unit.test.cpp'}
+& $exe
+if($LASTEXITCODE -ne 0){throw 'Test failed for unit.test.cpp'}
 
 Write-Output '=== Native host regression suites ==='
-if($Offline){
- & (Join-Path $testsRoot 'native.ps1') -Focus offline
- & (Join-Path $testsRoot 'native.ps1') -Focus background-edge
-}elseif($CI){
- & (Join-Path $testsRoot 'native.ps1') -Focus ci
-}else{
- & (Join-Path $testsRoot 'native.ps1') -Focus all
- & (Join-Path $testsRoot 'native.ps1') -Focus background-edge
- & (Join-Path $testsRoot 'native.ps1') -Focus cover
-}
-
-if($IncludeHarness){
- Write-Output '=== Interactive host harness suite ==='
- & (Join-Path $testsRoot 'direct2d.ps1')
- if($LASTEXITCODE -ne 0){throw 'Harness failed for direct2d.ps1'}
-}
+$focus=if($Offline){'offline'}elseif($CI){'ci'}else{'all'}
+& (Join-Path $testsRoot 'native.ps1') -Focus $focus

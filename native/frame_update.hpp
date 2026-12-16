@@ -5,10 +5,10 @@ inline void App::stopFrames(){cancelFrames(hwnd);}
 inline void App::setRenderVisible(bool visible){
   if(renderVisible==visible)return;renderVisible=visible;
   if(!visible){indicatorMotion.setRunning(false,animationWall());flight=LyricFlight();stopBrowsing();snapRow=true;layoutDirty=true;}
-  update();scheduleLayoutWarmup();
+  update();
  }
 
-inline void App::schedule(){
+inline void App::schedule(FrameTiming timing){
   if(!renderVisible){stopFrames();return;}
   const double time=current()+offset;
   // A plain, settled line has no periodic work. Keep the progress bar
@@ -44,11 +44,11 @@ inline void App::schedule(){
     }
    }
   }
-  const bool hoverAnimating=hoverTrack.active(animationWall());
+  const bool hoverAnimating=hoverTrack.active(timing.wall);
   bool flying=!flight.rows.empty(),coverAnimating=coverSince>=0&&nowMs()-coverSince<250;active=active||coverAnimating||flying||hoverAnimating;
-  const bool backgroundActive=backgroundAnimating(),backgroundFade=backgroundCoverFading(animationWall());
+  const bool backgroundActive=timing.flowing,backgroundFade=timing.fading;
   bool run=flying||manualTransition||backgroundFade||hoverAnimating||(playing&&valid&&((!untimed&&!lines.empty())||hover||coverAnimating||backgroundActive));
-  double wanted=active?1000./(fps==60?60:30):std::max(1.,next);
+  double wanted=active?1000./fps:std::max(1.,next);
   if(backgroundActive||backgroundFade)wanted=std::min(wanted,1000./background.fps);
   if(!run||!std::isfinite(wanted)){stopFrames();return;}
   wanted=std::min(wanted,60000.); // Bound waits for malformed timestamps.
@@ -62,7 +62,7 @@ inline void App::invalidate(unsigned changes){
   if(sync.batching)return;
   const unsigned work=dirty;dirty=0;
   if(work&Settings)persistSettings();
-  if(work&Scene){updateScene();return;}
+  if(work&Scene){updateScene();syncWarmupTimer();return;}
   if((work&Controls)&&renderVisible&&hwnd)InvalidateRect(hwnd,nullptr,FALSE);
   if(work&Deadline)schedule();
  }
@@ -83,9 +83,9 @@ inline void App::updateScene(){
    }
    stopBrowsing(animateReturn);
   }
-  const double backgroundWall=animationWall();
-  motion.setRunning(renderVisible&&((valid&&!untimed&&playing)||manualTransition),backgroundWall);
-  backgroundClock.update(backgroundAnimating(),background.speed,backgroundWall,backgroundCoverFading(backgroundWall));
+  const auto timing=frameTiming();
+  motion.setRunning(renderVisible&&((valid&&!untimed&&playing)||manualTransition),timing.wall);
+  backgroundClock.update(timing.flowing,background.speed,timing.wall,timing.fading);
   if(!renderVisible){stopFrames();return;}
   if(!valid&&!flight.rows.empty()){flight=LyricFlight();layoutDirty=true;}
   if(browseIndex>=0){int normalized=browseFocus(browseIndex);if(normalized<0)stopBrowsing();else if(normalized!=browseIndex){browseIndex=normalized;layoutDirty=true;}}
@@ -93,7 +93,7 @@ inline void App::updateScene(){
   if(!flight.rows.empty()){
    if(flight.rows.size()!=lines.size())flight=LyricFlight();
    else{const int desired=focusRow(time,index);if(desired!=flight.focus||flight.playbackIndex!=index)beginFlight(desired,index);if(actualChanged)roles(false);applyFlight(animationWall());snapRow=false;returnFromBrowse=false;transitionActive=false;
-    if(flight.running(animationWall())){updateIndicators();InvalidateRect(hwnd,nullptr,FALSE);schedule();return;}flight=LyricFlight();layoutDirty=true;
+    if(flight.running(animationWall())){updateIndicators();InvalidateRect(hwnd,nullptr,FALSE);schedule(timing);return;}flight=LyricFlight();layoutDirty=true;
    }
   }
   // A layout snap (including a small clock correction across a line boundary)
@@ -131,5 +131,5 @@ inline void App::updateScene(){
   }
   manualLayoutPending=false;
   motion.setRunning((valid&&!untimed&&playing)||manualTransition,animationWall());
-  InvalidateRect(hwnd,nullptr,FALSE);schedule();
+  InvalidateRect(hwnd,nullptr,FALSE);schedule(timing);
  }

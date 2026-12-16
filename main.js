@@ -1,5 +1,5 @@
 (function(){
-const MINILYRICS_VERSION="0.9.28";
+const MINILYRICS_VERSION="0.9.29";
 /* MiniLyrics, GPL-3.0-or-later. Pure normalization shared by plugin and tests. */
 (function (root) {
   'use strict';
@@ -1610,16 +1610,14 @@ window.MiniLyricsSettingsView=()=>{
   function releaseConnection(){
     clearTimeout(timer);timer=null;finishSeek(pendingSeek,'cancelled',{resetStart:true});lastSeekId=0;playback.reset();
     resetClock(live());hostState=null;confirmedLyricCount=null;wire=null;resetLikeState();
-    if(stopped||!windowSession){
-      detachPlayer?.();detachPlayer=null;player=null;playerAdapter?.dispose();playerAdapter=null;
-    }
   }
   function disconnectSocket(){
     const previous=socket;socket=null;releaseConnection();previous?.close();
+    detachPlayer?.();detachPlayer=null;player=null;playerAdapter?.dispose();playerAdapter=null;
+    resetWindowSong();
   }
   function endWindow(nextStatus,requestExit=false){
     windowSession=null;session++;busy=false;clearTimeout(reconnectTimer);reconnectTimer=null;forgetWindow();
-    resetWindowSong();
     if(requestExit)send({type:'exit'});
     disconnectSocket();
     status=nextStatus;refreshStatus();
@@ -1691,6 +1689,7 @@ window.MiniLyricsSettingsView=()=>{
       if(await connectWindow(own)||!ownsWindow(own)||busy)return;
       if(++own.failures>=MAX_RECONNECT_FAILURES){
         // Keep the token for an explicit reopen or close, but stop automatic probes.
+        disconnectSocket();
         status='小窗连接失败，请重新打开';refreshStatus();
       }
       else queueReconnect(own,2000);
@@ -1749,7 +1748,7 @@ window.MiniLyricsSettingsView=()=>{
   function dispose(){
     // Page reload/unload is temporary bridge loss, not a user close request.
     if(windowSession)rememberWindow(windowSession);
-    stopped=true;session++;busy=false;cancelLyrics();clearTimeout(reconnectTimer);reconnectTimer=null;
+    stopped=true;session++;busy=false;clearTimeout(reconnectTimer);reconnectTimer=null;
     shortcutObserver?.disconnect();shortcutObserver=null;
     if(shortcutFrame!==null)window.cancelAnimationFrame(shortcutFrame);
     shortcutFrame=null;shortcutAnchor=null;
@@ -1845,7 +1844,7 @@ window.MiniLyricsSettingsView=()=>{
     const speedSeg=makeSegmented(speed,speedChoices);
     const rate=makeSelect('miniLyrics-background-fps',backgroundRates.map(n=>[n,n+' FPS'+(n===60?'（默认）':'')]),background.fps);
     const rateSeg=makeSegmented(rate,backgroundRates.map(n=>[n,String(n)]));
-    const refreshControls=()=>{animated.disabled=background.mode===0;speed.disabled=rate.disabled=background.mode===0||!background.animated;speedSeg.sync();rateSeg.sync();};
+    const refreshControls=()=>{animated.disabled=rate.disabled=background.mode===0;speed.disabled=animated.disabled||!background.animated;speedSeg.sync();rateSeg.sync();};
     mode.onchange=()=>{changeBackground({mode:Number(mode.value)});refreshControls();};
     animated.onchange=()=>{changeBackground({animated:animated.checked});refreshControls();};
     speed.onchange=()=>{changeBackground({speed:Number(speed.value)});speedSeg.sync();};

@@ -6,7 +6,7 @@ test('auto flow defaults to animated and exposes the five supported styles',asyn
  const f=fixture();try{await f.open();assert.deepEqual(f.sent.find(m=>m.type==='background'),{type:'background',mode:7,animated:true,speed:1,fps:60});const c=controls(f);assert.deepEqual(c.fps.children.map(n=>n.value),['10','15','30','45','60']);assert.deepEqual(c.mode.children.map(n=>[n.value,n.textContent]),[['7','自动流动'],['4','自然流体'],['5','经典柔光'],['6','呼吸渐变'],['0','静态渐变']]);assert.equal(c.animated.disabled,false);assert.equal(c.speed.disabled,false);}finally{f.dispose();}
 });
 test('configuration page saves all four background controls before opening the widget',async()=>{
- const f=fixture();try{const c=controls(f);c.mode.value='4';c.mode.onchange();assert.equal(c.animated.disabled,false);assert.equal(c.speed.disabled,false);c.speed.value='2';c.speed.onchange();c.fps.value='45';c.fps.onchange();assert.equal(f.savedConfig.background.fps,45);c.fps.value='60';c.fps.onchange();c.animated.checked=false;c.animated.onchange();assert.equal(c.speed.disabled,true);assert.equal(c.fps.disabled,true);
+ const f=fixture();try{const c=controls(f);c.mode.value='4';c.mode.onchange();assert.equal(c.animated.disabled,false);assert.equal(c.speed.disabled,false);c.speed.value='2';c.speed.onchange();c.fps.value='45';c.fps.onchange();assert.equal(f.savedConfig.background.fps,45);c.fps.value='60';c.fps.onchange();c.animated.checked=false;c.animated.onchange();assert.equal(c.speed.disabled,true);assert.equal(c.fps.disabled,false);
   assert.deepEqual(f.savedConfig.background,{mode:4,animated:false,speed:2,fps:60});assert.deepEqual(plain(f.diagnostics().background),f.savedConfig.background);assert.equal(f.sent.length,0);await f.open();assert.deepEqual(f.sent.find(m=>m.type==='background'),{type:'background',...f.savedConfig.background});
  }finally{f.dispose();}
 });
@@ -42,10 +42,10 @@ for(const mode of [4,5,6,7])test('background '+mode+' persists and respects moti
  let saved;
  try{
   await f.open();const c=controls(f);
-  assert.equal(c.animated.disabled,true);c.mode.value=String(mode);c.mode.onchange();
+  assert.equal(c.animated.disabled,true);assert.equal(c.fps.disabled,true);c.mode.value=String(mode);c.mode.onchange();
   assert.equal(c.animated.disabled,false);assert.equal(c.speed.disabled,false);
   assert.deepEqual(f.sent.at(-1),{type:'background',mode,animated:true,speed:2,fps:30});
-  c.animated.checked=false;c.animated.onchange();assert.equal(c.fps.disabled,true);
+  c.animated.checked=false;c.animated.onchange();assert.equal(c.fps.disabled,false);
   saved=plain(f.savedConfig);
  }finally{f.dispose()}
  const restored=fixture({config:saved});

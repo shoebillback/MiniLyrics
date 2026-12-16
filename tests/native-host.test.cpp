@@ -77,7 +77,7 @@ struct NativeTest {
    f.wheel(120);require(a.browseIndex==9,"wheel selects earlier lyric");expectNear(a.group(9).y.duration,250,"browse uses 250ms");expectNear(a.group(9).y.value(a.motionNow()),before,"first frame is continuous");expectNear(a.group(9).zoom.value(a.motionNow()),zoom,"first font size is continuous");require(a.frameRunning,"paused manual animation requests frames");
    a.testWallMs+=125;a.update();float middle=a.group(9).y.value(a.motionNow());require(std::abs(middle-before)>.03&&std::abs(middle-a.group(9).y.to)>.03,"real intermediate position");require(a.group(9).zoom.value(a.motionNow())>zoom&&a.group(9).zoom.value(a.motionNow())<1,"real intermediate font size");
    a.testWallMs+=125;a.update();expectNear(a.group(9).y.value(a.motionNow()),a.group(9).y.to,"browse finishes at target");expectNear(a.group(9).zoom.value(a.motionNow()),1,"focused size finishes");require(!a.frameRunning&&!a.frameArmed,"stop frames after transition");
-   double stopped=a.motionNow();a.testWallMs+=1000;a.update();expectNear(a.motionNow(),stopped,"idle animation clock stays frozen");expectNear(a.current(),position,"playback position stays paused");expectNear(a.backgroundClock.time(a.animationWall()),background,"background stays paused");require(!a.seekPending&&!a.playing,"wheel does not seek or play");
+   double stopped=a.motionNow();a.testWallMs+=1000;a.update();expectNear(a.motionNow(),stopped,"idle animation clock stays frozen");expectNear(a.current(),position,"playback position stays paused");expectNear(a.backgroundClock.time(a.animationWall()),background,"background stays paused");require(!a.seeking()&&!a.playing,"wheel does not seek or play");
   });
   run("continuous paused wheel retargets the current frame",[&]{
    Fixture f;ready(f);auto&a=f.a;f.wheel(120);a.testWallMs+=100;a.update();float before=a.group(8).y.value(a.motionNow());f.wheel(120);require(a.browseIndex==8,"latest browse target wins");expectNear(a.group(8).y.value(a.motionNow()),before,"retarget has no jump");
@@ -123,9 +123,9 @@ struct NativeTest {
  static void lyricStates(){
   struct Sockets {Sockets(){WSADATA data{};require(WSAStartup(MAKEWORD(2,2),&data)==0,"initialize lyric-state bridge");}~Sockets(){WSACleanup();}} sockets;
   int failures=0;auto run=[&](const char*name,auto scenario){try{scenario();std::cout<<"PASS: "<<name<<"\n";}catch(const std::exception&e){failures++;std::cout<<"FAIL: "<<name<<": "<<e.what()<<"\n";}};
-  run("startup rows are visible and clickable",[]{Fixture f;auto&a=f.a;f.lines(1);for(auto&l:a.lines)l.time+=5000;a.valid=false;a.playing=false;a.position=0;a.index=-1;a.updatePlaceholders();a.update();auto&g=a.group(0);require(a.groupVisible(g,a.motionNow()),"preview must use normal row visibility");a.bridge=std::make_unique<Bridge>(0,std::string(32,'t'),[](Json){});a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(a.textX+8),int(g.y.value(a.motionNow())+g.content->mainHeight/2)));require(a.seekPending&&a.position==0,"preview click only requests a seek");});
+  run("startup rows are visible and clickable",[]{Fixture f;auto&a=f.a;f.lines(1);for(auto&l:a.lines)l.time+=5000;a.valid=false;a.playing=false;a.position=0;a.index=-1;a.updatePlaceholders();a.update();auto&g=a.group(0);require(a.groupVisible(g,a.motionNow()),"preview must use normal row visibility");a.bridge=std::make_unique<Bridge>(0,std::string(32,'t'),[](Json){});a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(a.textX+8),int(g.y.value(a.motionNow())+g.content->mainHeight/2)));require(a.seeking()&&a.position==0,"preview click only requests a seek");});
   run("stale progress retains a visible current row",[]{Fixture f;auto&a=f.a;f.lines();Json c=Json::obj();c["type"]="clock";c["position"]=21000;c["playing"]=true;c["valid"]=true;a.receive(c);c["valid"]=false;c["playing"]=false;a.receive(c);require(a.index==10&&a.focusIndex==10&&a.groupVisible(a.group(10),a.motionNow()),"lost clock must not return to first lyric");require(!a.frameRunning,"stale clock stops frames");});
-  run("untimed content stays browsable without time seeking",[]{Fixture f;auto&a=f.a;Json m=Json::obj();m["type"]="lyrics";m["songId"]="";m["mode"]="untimed";m["lines"].kind=Json::Array;for(int i=0;i<8;i++){Json l=Json::obj();l["time"]=0;l["text"]="text "+std::to_string(i);m["lines"].array.push_back(l);}a.receive(m);Json c=Json::obj();c["type"]="clock";c["position"]=21000;c["playing"]=true;c["valid"]=true;a.receive(c);require(a.focusIndex==0,"untimed rows must not follow timestamps");f.wheel(-360);int focus=a.focusIndex;a.testWallMs+=5000;a.update();require(a.focusIndex==focus,"untimed reading position does not auto-return");a.bridge=std::make_unique<Bridge>(0,std::string(32,'t'),[](Json){});auto&g=a.group(focus);a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(a.textX+8),int(g.y.value(a.motionNow())+g.content->mainHeight/2)));require(!a.seekPending,"untimed lyric click cannot seek");});
+  run("untimed content stays browsable without time seeking",[]{Fixture f;auto&a=f.a;Json m=Json::obj();m["type"]="lyrics";m["songId"]="";m["mode"]="untimed";m["lines"].kind=Json::Array;for(int i=0;i<8;i++){Json l=Json::obj();l["time"]=0;l["text"]="text "+std::to_string(i);m["lines"].array.push_back(l);}a.receive(m);Json c=Json::obj();c["type"]="clock";c["position"]=21000;c["playing"]=true;c["valid"]=true;a.receive(c);require(a.focusIndex==0,"untimed rows must not follow timestamps");f.wheel(-360);int focus=a.focusIndex;a.testWallMs+=5000;a.update();require(a.focusIndex==focus,"untimed reading position does not auto-return");a.bridge=std::make_unique<Bridge>(0,std::string(32,'t'),[](Json){});auto&g=a.group(focus);a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(a.textX+8),int(g.y.value(a.motionNow())+g.content->mainHeight/2)));require(!a.seeking(),"untimed lyric click cannot seek");});
   run("empty result is distinct from pending lyrics",[]{Fixture f;auto&a=f.a;require(a.state("test")["lyricStatus"].s()=="waiting","waiting before a result");Json m=Json::obj();m["type"]="lyrics";m["songId"]="";m["mode"]="empty";a.receive(m);require(a.state("test")["lyricStatus"].s()=="empty","empty result state");});
   run("mode changes reset reading focus and preserve native input order",[]{Fixture f;auto&a=f.a;f.lines();a.playing=true;a.update();Json m=Json::obj();m["type"]="lyrics";m["songId"]="";m["mode"]="untimed";m["lines"].kind=Json::Array;for(int i=0;i<3;i++){Json l=Json::obj();l["time"]=9000-i*1000;l["text"]="row "+std::to_string(i);m["lines"].array.push_back(l);}a.receive(m);require(a.focusIndex==0&&a.lines[0].text==L"row 0","timed to untimed starts at the input's first row");require(!a.frameRunning,"untimed lyrics do not schedule playback frames");f.wheel(-120);int focus=a.focusIndex;a.seekTo(40000);a.update();require(a.focusIndex==focus&&a.flight.rows.empty(),"transport seek preserves untimed reading");m["mode"]="timed";a.receive(m);require(a.lines[0].time==7000&&a.index==2,"timed mode resumes sorted clock selection");});
   require(failures==0,"lyric state scenarios failed");
@@ -191,6 +191,44 @@ struct NativeTest {
   }
   std::vector<BYTE> corrupt(64,17);
   require(downloader.decode(corrupt,4)->status==CoverStatus::PermanentError,"reject malformed artwork");
+  require(neteaseCoverThumbnailUrl(L"http://p2.music.126.net/GZzxFWRPjHzt2o_3aUddzg==/109951173017722451.jpg")==L"https://p2.music.126.net/GZzxFWRPjHzt2o_3aUddzg==/109951173017722451.jpg?param=512y512","NetEase cover URL upgrades to https and appends param=512y512");
+  require(neteaseCoverThumbnailUrl(L"https://p1.music.126.net/abc.jpg?imageView=1")==L"https://p1.music.126.net/abc.jpg?imageView=1&param=512y512","NetEase cover URL with existing query appends &param=512y512");
+  require(neteaseCoverThumbnailUrl(L"https://p1.music.126.net/abc.jpg?param=300y300").empty(),"NetEase HTTPS cover URL that already specifies param is unchanged");
+  require(neteaseCoverThumbnailUrl(L"http://p1.music.126.net/abc.jpg?param=300y300")==L"https://p1.music.126.net/abc.jpg?param=300y300","NetEase HTTP cover URL with existing param upgrades scheme without duplicating param");
+  require(neteaseCoverThumbnailUrl(L"http://127.0.0.1:8080/large.bmp").empty()&&neteaseCoverThumbnailUrl(L"https://example.com/a.jpg").empty(),"non-NetEase cover URLs are left untouched");
+  {
+   std::vector<BYTE> solid(512u*512u*4u);
+   for(size_t i=0;i<solid.size();i+=4){solid[i]=40;solid[i+1]=120;solid[i+2]=180;solid[i+3]=220;}
+   auto solidOut=resampleCoverSquare(solid,512,512,96);
+   require(solidOut.size()==96u*96u*4u,"resampled solid cover has exact 96x96 premultiplied BGRA size");
+   require(solidOut[0]==40&&solidOut[1]==120&&solidOut[2]==180&&solidOut[3]==220,"resampled solid cover preserves premultiplied color");
+   std::vector<BYTE> rect(512u*256u*4u,0);
+   for(UINT y=0;y<256;++y)for(UINT x=0;x<512;++x){
+    size_t idx=(size_t(y)*512u+x)*4u;
+    const bool center=(x>=128&&x<384);
+    rect[idx]=center?10:240;rect[idx+1]=center?200:20;rect[idx+2]=center?30:240;rect[idx+3]=255;
+   }
+   auto rectOut=resampleCoverSquare(rect,512,256,96);
+   require(rectOut.size()==96u*96u*4u,"non-square artwork resamples cleanly to 96x96");
+   const size_t mid=(48u*96u+48u)*4u;
+   require(rectOut[mid]<30&&rectOut[mid+1]>180&&rectOut[mid+2]<40,"non-square resample center-crops to central square");
+   std::vector<BYTE> diag(512u*512u*4u,255);
+   for(UINT y=0;y<512;++y)for(UINT x=0;x<512;++x){
+    if(std::abs(int(x)-int(y))<=1){
+     size_t idx=(size_t(y)*512u+x)*4u;
+     diag[idx]=0;diag[idx+1]=0;diag[idx+2]=0;diag[idx+3]=255;
+    }
+   }
+   auto diagOut=resampleCoverSquare(diag,512,512,96);
+   require(diagOut.size()==96u*96u*4u,"diagonal test artwork resamples to 96x96");
+   for(UINT d=1;d<95;++d){
+    size_t idx=(size_t(d)*96u+d)*4u;
+    require(diagOut[idx]<=diagOut[idx+3]&&diagOut[idx+1]<=diagOut[idx+3]&&diagOut[idx+2]<=diagOut[idx+3],"premultiplied channel invariant holds");
+    require(diagOut[idx+1]<210,"diagonal line stays continuous after 512->96 Mitchell downsampling");
+   }
+   size_t bgIdx=(10u*96u+80u)*4u;
+   require(diagOut[bgIdx]>=250&&diagOut[bgIdx+1]>=250&&diagOut[bgIdx+2]>=250,"flat background remains clean white");
+  }
  }
  static void sessionUpdates(){
   Fixture f;auto&a=f.a;
@@ -234,10 +272,33 @@ struct NativeTest {
  static void scheduling(){
   memoryCovers();sessionUpdates();
   {
+   Fixture fixture;auto&a=fixture.a;fixture.lines();
+   a.lines.front().isInterlude=true;a.lines.back().isInterlude=true;
+   for(int browse:{-1,2})for(int from=0;from<40;from++)for(int to=0;to<40;to++){
+    a.browseIndex=browse;
+    int count=0;
+    for(int i=std::min(from,to);i<std::max(from,to);++i)
+     if(browse<0||(i>=1&&i<=38))++count;
+    require(a.layoutDistance(from,to,4)==std::min(count,4),"distance matches half-open row traversal");
+   }
+   a.browseIndex=-1;a.update();
+   require(a.warmupArmed,"short lyrics schedule warmup");
+   for(auto*flag:{&a.systemMoving,&a.resizing}){
+    *flag=true;a.update();require(!a.warmupArmed,"interaction disarms warmup");
+    auto before=a.nextLayoutToWarm;a.warmLyricLayouts();
+    require(a.nextLayoutToWarm==before,"queued warmup cannot run during interaction");
+    *flag=false;a.update();require(a.warmupArmed,"warmup resumes after interaction");
+   }
+   a.seekRequest=3;a.update();require(!a.warmupArmed,"pending seek disarms warmup");
+   a.cancelSeek();a.update();require(a.warmupArmed,"ending seek resumes warmup");
+   for(int i=0;i<10&&a.warmupArmed;++i)a.warmLyricLayouts();
+   require(!a.warmupArmed&&a.nextLayoutToWarm==a.warmEnd,"warmup timer stops when done");
+  }
+  {
    Fixture cache;auto&host=cache.a;cache.lines();
    for(int i=40;i<5000;i++){Line line;line.text=L"row "+std::to_wstring(i);line.time=i*2000;host.lines.push_back(line);}
    for(int focus:{0,1,45,2500,4999,42,0}){
-    host.index=focus;cache.layout(focus);
+    host.index=focus;cache.layout(focus);host.syncWarmupTimer();
     for(int n=0;n<60&&host.nextLayoutToWarm<host.warmEnd;++n)host.warmLyricLayouts();
     require(host.nextLayoutToWarm==host.warmEnd,"bounded warmup completes");
     require(host.lyricLayouts[focus]&&host.lyricLayouts[focus]->model==host.lines[focus],"long seek keeps the right layout");
@@ -777,6 +838,47 @@ struct NativeTest {
    require(upgraded.background==BackgroundSettings{7,true,2,60}&&restored.background==BackgroundSettings{5,true,2,60},"classic migrates once, then respects explicit selection");
    require(migrated.background==BackgroundSettings{7,false,2,15},"retired native mode retains the animation switch, speed and rate");
   }
+  {
+   auto edgeDelta=[](const std::vector<uint8_t>&p){
+    int maximum=0;
+    for(unsigned y=2;y<FluidBackground::height-2;y++)for(unsigned x=2;x<FluidBackground::width-2;x++){
+     size_t at=(y*FluidBackground::width+x)*4;
+     for(size_t offset:{size_t(4),size_t(FluidBackground::width*4)})for(int k=0;k<3;k++)maximum=std::max(maximum,std::abs(int(p[at+k])-int(p[at-offset+k])));
+    }
+    return maximum;
+   };
+   auto contrast=[](const std::vector<uint8_t>&p){
+    double sum[3]{},square[3]{};int count=0;
+    for(unsigned y=2;y<FluidBackground::height-2;y++)for(unsigned x=2;x<FluidBackground::width-2;x++){count++;for(int k=0;k<3;k++){double v=p[(y*FluidBackground::width+x)*4+k];sum[k]+=v;square[k]+=v*v;}}
+    double maximum=0;for(int k=0;k<3;k++)maximum=std::max(maximum,std::sqrt(std::max(0.,square[k]/count-sum[k]*sum[k]/count/count)));return maximum;
+   };
+   auto motionDifference=[](const std::vector<uint8_t>&a,const std::vector<uint8_t>&b){
+    double total=0;size_t count=0;for(size_t i=0;i<a.size();i++)if(i%4!=3){total+=std::abs(int(a[i])-int(b[i]));count++;}return total/count;
+   };
+   std::vector<uint8_t> art(192*192*4);
+   for(int y=0;y<192;y++)for(int x=0;x<192;x++){
+    size_t at=(y*192+x)*4;float light=(x>96&&y<110)?220.f:42.f;
+    art[at]=uint8_t(light);art[at+1]=uint8_t(light*.9f);art[at+2]=uint8_t(light*.85f);art[at+3]=255;
+   }
+   FluidBackground bg;bg.setSize(360,130);bg.setCover(art,192,192,0,true);
+   BackgroundSettings settings;settings.speed=2;settings.fps=15;
+   BackgroundClock clock;clock.update(true,settings.speed,0);
+   int maximum=0;double totalContrast=0,motion=0;int samples=0;std::vector<uint8_t> first;
+   for(double wall:{0.,1250.,2500.,3750.,5000.}){
+    bg.prepare(settings,clock.time(wall),clock.position(wall));
+    require(!bg.pixels.empty(),"offscreen soft-light frame");maximum=std::max(maximum,edgeDelta(bg.pixels));
+    if(first.empty())first=bg.pixels;
+    totalContrast+=contrast(bg.pixels);samples++;motion=std::max(motion,motionDifference(bg.pixels,first));
+   }
+   require(maximum<=6,"soft light/fast/15 FPS must not compress the fixture into a sharp band");
+   require(totalContrast/samples>=3,"softening must preserve color-field contrast across the cycle, not just pixel inequality");
+   require(motion>=2,"background motion must exceed small quantization changes");
+   clock.update(false,settings.speed,5000);auto frozen=bg.pixels;auto revision=bg.revision;
+   require(!bg.prepare(settings,clock.time(9000),clock.position(9000))&&bg.revision==revision&&bg.pixels==frozen,"paused background reuses the same texture");
+   bg.setSize(540,195);require(bg.prepare(settings,clock.time(9000),clock.position(9000))&&bg.revision==revision+1,"same-aspect resize must refresh the frame for actual dimensions");
+   require(bg.pixels==frozen,"same aspect preserves normalized soft-light coordinates");
+   bg.setSize(540,195);require(!bg.prepare(settings,clock.time(9000),clock.position(9000)),"unchanged size must retain the cached texture");
+  }
   std::cout<<"PASS: soft light small subject, red dominance, white text contrast "<<colors.contrast<<", mean motion "<<change<<", fade and pause\n";
  }
  // Compare the soft-light GPU result with the CPU reference.
@@ -946,8 +1048,26 @@ struct NativeTest {
   for(int i=0;i<3;i++){SendMessageW(a.hwnd,WM_TIMER,App::RecoveryTimer,0);UpdateWindow(a.hwnd);}
   require(!a.recoveryPending&&a.recoveryAttempts==3&&a.target&&!a.target.flip(),"persistent failure stops retrying and keeps usable fallback");
   deviceFault=S_OK;
-  a.finishDraw(D2DERR_RECREATE_TARGET);UpdateWindow(a.hwnd);
-  require(a.target.flip()&&a.fluid.gpuReady(),"later device reset can recover after budget exhausted");
+  SendMessageW(a.hwnd,WM_DISPLAYCHANGE,32,0);
+  require(a.recoveryPending&&a.recoveryAttempts==0,"display change reopens exhausted fallback budget");
+  SendMessageW(a.hwnd,WM_TIMER,App::RecoveryTimer,0);UpdateWindow(a.hwnd);
+  require(a.target.flip()&&a.fluid.gpuReady(),"display change recovers GPU without a device reset");
+  auto*healthy=a.fluid.sharedOutput();
+  SendMessageW(a.hwnd,WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC,0);
+  SendMessageW(a.hwnd,WM_DISPLAYCHANGE,32,0);
+  require(!a.recoveryPending&&a.fluid.sharedOutput()==healthy,"healthy GPU remains untouched on resume and display change");
+  a.graphics.clearBackground();a.fluid.releaseGpu();a.fluid.softFailed=true;
+  a.recoveryAttempts=3;
+  SendMessageW(a.hwnd,WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC,0);
+  require(a.recoveryPending&&!a.recoveryAttempts,"resume renews shader recovery budget");
+  SendMessageW(a.hwnd,WM_TIMER,App::RecoveryTimer,0);UpdateWindow(a.hwnd);
+  require(a.fluid.gpuReady(),"shader recovers on resume");
+  a.discardTarget();a.scheduleRecovery();
+  // Playback diagnostics may change between a failed paint and its retry.
+  a.error="disconnected";
+  SendMessageW(a.hwnd,WM_TIMER,App::RecoveryTimer,0);UpdateWindow(a.hwnd);
+  require(a.target.flip()&&a.fluid.gpuReady()&&a.error=="disconnected","graphics retry is independent of playback errors");
+  a.error.clear();
   a.playing=true;
   FluidBackground fallback;fallback.softFailed=true;fallback.gpuError="isolated device failure";BackgroundSettings settings;
   fallback.prepare(settings,0,0);auto first=fallback.pixels;fallback.prepare(settings,1000,1000);
@@ -1138,7 +1258,7 @@ struct NativeTest {
   auto clock=[&](double time,bool playing=true){Json m=Json::obj();m["type"]="clock";m["position"]=time;m["valid"]=true;m["playing"]=playing;a.receive(m);};
   Surface surface,reference;
   auto render=[&](){surface.target->BeginDraw();surface.target->Clear(D2D1::ColorF(D2D1::ColorF::Black));a.drawLyrics(surface.g,a.current()+a.offset);check(surface.target->EndDraw());GdiFlush();return std::vector<BYTE>(surface.pixels,surface.pixels+Surface::width*Surface::height*4);};
-  auto click=[&](int id,double target){auto&g=a.group(id);double beforePosition=a.position;int x=int(std::round((a.textX+8)*a.scale())),y=int(std::round((g.y.value(a.motionNow())+g.content->mainHeight*g.zoom.value(a.motionNow())*.5f)*a.scale()));a.hover=false;a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));require(a.seekPending&&a.position==beforePosition,"visible lyric click requests without fabricating progress");Json confirmed=Json::obj();confirmed["type"]="clock";confirmed["songId"]=a.songId;confirmed["position"]=target;confirmed["valid"]=true;confirmed["playing"]=a.playing;confirmed["seekState"]="confirmed";confirmed["seekRequest"]=double(a.seekRequest);a.receive(confirmed);require(!a.seekPending&&!a.flight.rows.empty(),"confirmed prelude seek retains the normal flight");};
+  auto click=[&](int id,double target){auto&g=a.group(id);double beforePosition=a.position;int x=int(std::round((a.textX+8)*a.scale())),y=int(std::round((g.y.value(a.motionNow())+g.content->mainHeight*g.zoom.value(a.motionNow())*.5f)*a.scale()));a.hover=false;a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));require(a.seeking()&&a.position==beforePosition,"visible lyric click requests without fabricating progress");Json confirmed=Json::obj();confirmed["type"]="clock";confirmed["songId"]=a.songId;confirmed["position"]=target;confirmed["valid"]=true;confirmed["playing"]=a.playing;confirmed["seekState"]="confirmed";confirmed["seekRequest"]=double(a.seekRequest);a.receive(confirmed);require(!a.seeking()&&!a.flight.rows.empty(),"confirmed prelude seek retains the normal flight");};
   track("early-lyrics");lyrics("early-lyrics",6000);clock(1000);a.testWallMs+=1000;a.update();
   require(a.groupVisible(a.group(1),a.motionNow())&&a.groupVisible(a.group(2),a.motionNow()),"implicit prelude must display later lyrics within viewport");
   auto before=render();if(!directory.empty())surface.save(directory/"prelude-preview.bmp");
@@ -1170,9 +1290,9 @@ struct NativeTest {
    a.hover=true;
    const LPARAM point=MAKELPARAM(int(std::round(a.transport.left+a.transport.length()*.2)),int(std::round(a.transport.y)));
    a.message(WM_LBUTTONDOWN,MK_LBUTTON,point);a.message(WM_LBUTTONUP,0,point);
-   require(a.seekPending&&a.current()==1000,"progress-bar click waits for the paused seek confirmation");
+   require(a.seeking()&&a.current()==1000,"progress-bar click waits for the paused seek confirmation");
    Json confirmed=Json::obj();confirmed["type"]="clock";confirmed["songId"]=id;confirmed["position"]=6000;confirmed["valid"]=true;confirmed["playing"]=false;confirmed["seekState"]="confirmed";confirmed["seekRequest"]=double(a.seekRequest);a.receive(confirmed);
-   require(!a.seekPending&&!a.flight.rows.empty()&&a.frameRunning,"paused progress-bar seek animates the transition");
+   require(!a.seeking()&&!a.flight.rows.empty()&&a.frameRunning,"paused progress-bar seek animates the transition");
    expectNear(dots().dot(6000,0,6000,0,a.indicatorNow()).alpha,before.alpha,"outgoing dots start from the previous position");
    a.testWallMs+=250;a.update();
    const float opacity=dots().opacity.value(a.indicatorNow());
@@ -1354,12 +1474,12 @@ struct NativeTest {
    require(!a.connectionStale&&a.error.empty()&&!a.playing,"ping clears stale disconnected state without resuming playback");
   }
   {
-   Fixture f;auto&a=f.a;f.lines();a.songId="same-song";a.seekSerial=7;a.seekRequest=7;a.seekPending=true;
+   Fixture f;auto&a=f.a;f.lines();a.songId="same-song";a.seekSerial=7;a.seekRequest=7;
    Json clock=Json::obj();clock["type"]="clock";clock["songId"]=a.songId;clock["position"]=27000;clock["valid"]=true;clock["seekRequest"]=0;
-   a.receive(clock);require(a.position==21000&&a.seekPending,"old session seek blocks clock before a new handshake");
+   a.receive(clock);require(a.position==21000&&a.seeking(),"old session seek blocks clock before a new handshake");
    // A new peer can authenticate before the UI handles the old disconnect.
    Json hello=Json::obj();hello["type"]="hello";a.receive(hello);
-   require(!a.seekPending&&a.seekRequest==0&&a.seekSerial==7,"hello clears the old request and preserves the seek serial");
+   require(!a.seeking()&&a.seekRequest==0&&a.seekSerial==7,"hello clears the old request and preserves the seek serial");
    a.receive(clock);require(a.position==27000&&a.valid,"first clock for the same song is accepted after hello");
    a.message(WM_TIMER,3,0);require(a.position==27000&&a.error.empty(),"a queued timeout cannot restore the old position");
   }
@@ -1368,12 +1488,29 @@ struct NativeTest {
    Fixture f;auto&a=f.a;f.lines();a.songId="timeout-song";
    a.bridge=std::make_unique<Bridge>(0,std::string(32,'s'),[](Json){});
    a.requestSeek(30000);
-   require(a.seekPending&&a.seekRequest>0,"requestSeek sets seekPending and seekRequest");
+   require(a.seeking()&&a.seekRequest>0,"requestSeek assigns an active request");
+   a.requestSeek(45000);
+   Json sample=Json::obj();sample["type"]="clock";sample["songId"]=a.songId;
+   sample["seekState"]="pending";sample["seekRequest"]=double(a.seekRequest);
+   sample["valid"]=true;sample["playing"]=false;sample["position"]=23000;
+   a.receive(sample);
    a.message(WM_TIMER,3,0);
-   require(!a.seekPending&&a.seekRequest==0&&a.error=="seek-timeout","seek timeout clears both seekPending and seekRequest");
+   require(a.position==23000,"seek timeout preserves last player anchor after consecutive clicks");
+   require(!a.seeking()&&a.seekRequest==0&&a.error=="seek-timeout","seek timeout clears the active request");
    Json clock=Json::obj();clock["type"]="clock";clock["songId"]=a.songId;clock["position"]=27000;clock["valid"]=true;clock["playing"]=true;clock["seekRequest"]=0;
    a.receive(clock);
    require(a.position==27000&&a.valid&&a.playing,"ordinary clock after seek timeout is accepted");
+   a.requestSeek(45000);
+   a.message(WM_TIMER,3,0);
+   clock["position"]=27001;clock["valid"]=false;
+   a.receive(clock);
+   require(a.error=="seek-timeout","invalid clock does not clear a seek timeout");
+   clock["valid"]=true;clock["seekState"]="pending";
+   a.receive(clock);
+   require(a.error=="seek-timeout","pending clock does not clear a seek timeout");
+   clock["seekState"]="";clock["position"]=27002;
+   a.receive(clock);
+   require(a.error.empty()&&a.position==27002,"1 ms clock correction clears seek timeout without a jump");
   }
   // 3c. Cover worker delivers permanent 404 errors immediately without retrying.
   if(offline)std::cout<<"SKIP: offline mode excludes HTTP cover loopback\n";
@@ -2109,7 +2246,6 @@ struct NativeTest {
   require(a.fps==60&&readSettings()=="untouched","removed 30 FPS menu command cannot change settings");
   std::cout<<"PASS: native window setting queries, persistence and menu commands\n";
  }
- static void focusedEffects(){modernEffects();effects091();std::cout<<"PASS: "<<checks<<" focused native effect checks\n";}
  static void run(const std::filesystem::path&directory,bool includeGpu=true,bool offline=false){
   lyricStates();browseBoundary();startupPreview();typography();motionGeometry();scheduling();pixels(directory);interludes(directory);browseInterludes(directory);seekFlights(directory);
   modernEffects();
@@ -2125,4 +2261,4 @@ struct NativeTest {
  }
 };
 int NativeTest::checks=0;
-int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"effects")==0)NativeTest::focusedEffects();else if(argc>2&&std::strcmp(argv[2],"paused-browse")==0)NativeTest::pausedBrowse();else if(argc>2&&std::strcmp(argv[2],"viewport")==0)NativeTest::viewportRows();else if(argc>2&&std::strcmp(argv[2],"lyric-state")==0)NativeTest::lyricStates();else if(argc>2&&std::strcmp(argv[2],"startup")==0)NativeTest::startupPreview();else if(argc>2&&std::strcmp(argv[2],"browse")==0)NativeTest::browseBoundary();else if(argc>2&&std::strcmp(argv[2],"font")==0)NativeTest::fontSizes(directory);else if(argc>2&&std::strcmp(argv[2],"flight")==0)NativeTest::seekFlights(directory);else if(argc>2&&std::strcmp(argv[2],"cleanup")==0)NativeTest::cleanup(directory);else if(argc>2&&std::strcmp(argv[2],"prelude")==0){NativeTest::startupPreview();NativeTest::preludeRows(directory);NativeTest::interludes(directory);}else if(argc>2&&std::strcmp(argv[2],"moving")==0)NativeTest::movingFrames(directory);else if(argc>2&&std::strcmp(argv[2],"words")==0)NativeTest::wordScrolling(directory);else if(argc>2&&std::strcmp(argv[2],"resize")==0)NativeTest::resizeRendering(directory);else if(argc>2&&std::strcmp(argv[2],"background")==0){NativeTest::backgrounds(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused background checks\n";}else if(argc>2&&std::strcmp(argv[2],"optimization")==0){NativeTest::optimizations(directory);NativeTest::seekFlights(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused optimization checks\n";}else if(argc>2&&std::strcmp(argv[2],"regressions")==0)NativeTest::regressions(directory);else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}
+int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}

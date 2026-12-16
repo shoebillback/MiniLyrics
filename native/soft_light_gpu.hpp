@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <cstring>
+#include <vector>
 
 namespace soft_light {
 inline void ensure(HRESULT hr,const char*step){
@@ -93,11 +94,17 @@ class Effect final:public ID2D1EffectImpl,public ID2D1DrawTransform {
  }
  HRESULT STDMETHODCALLTYPE Initialize(ID2D1EffectContext*ctx,ID2D1TransformGraph*graph)override{
   if(!ctx->IsShaderLoaded(shaderId)){
-   static Com<ID3DBlob> code; // Single render thread, bytecode is device-independent.
-   HRESULT hr=S_OK;
-   if(!code)hr=D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.put(),nullptr);
-   if(FAILED(hr))return hr;
-   hr=ctx->LoadPixelShader(shaderId,static_cast<BYTE*>(code->GetBufferPointer()),UINT32(code->GetBufferSize()));
+   // Only the compiled bytes outlive the render thread's COM initialization.
+   static std::vector<BYTE> bytecode;
+   if(bytecode.empty()){
+    Com<ID3DBlob> code;
+    HRESULT hr=D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.put(),nullptr);
+    if(FAILED(hr))return hr;
+    const auto*data=static_cast<const BYTE*>(code->GetBufferPointer());
+    try{bytecode.assign(data,data+code->GetBufferSize());}
+    catch(...){return E_OUTOFMEMORY;}
+   }
+   HRESULT hr=ctx->LoadPixelShader(shaderId,bytecode.data(),UINT32(bytecode.size()));
    if(FAILED(hr))return hr;
   }
   return graph->SetSingleTransformNode(this);

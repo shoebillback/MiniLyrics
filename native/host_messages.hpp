@@ -35,7 +35,7 @@ inline void App::applySnapshot(const Json& snapshot){
   try{for(const auto& item:items)applyMessage(item);}
   catch(...){sync.batching=false;throw;}
   sync.batching=false;
-  update();scheduleLayoutWarmup();
+  update();
   report("host-state");
  }
 
@@ -51,7 +51,6 @@ inline void App::applyMessage(const Json&m){
    const auto nextTitle=widen(m["title"].s()),nextArtist=widen(m["artist"].s());
    const bool metaChanged=id!=songId||nextTitle!=title||nextArtist!=artist;
    if(id!=songId){
-    KillTimer(hwnd,LayoutWarmupTimer);nextLayoutToWarm=0;
     flight=LyricFlight();stopBrowsing();songId=id;groups.clear();resetLayoutCache();graphics.clearRowTextures();
     focusIndex=-999;layoutDirty=true;snapRow=true;cancelSeek();lines.clear();nextVocalTimes.clear();lyricMode="waiting";untimed=false;resetTrack();updatePlaceholders();index=-999;revision=0;liked=false;likeAvailable=false;error.clear();
    }
@@ -93,7 +92,6 @@ inline void App::applyMessage(const Json&m){
    if(contentChanged||modeChanged)updatePlaceholders();
    revision=m["revision"].n();error.clear();
    if(contentChanged||modeChanged)update();
-   if(contentChanged&&!sync.batching)scheduleLayoutWarmup();
    report("lyrics-ack");
   }else if(type=="clock"){
    if(!acceptsClock(m,songId))return;
@@ -112,7 +110,8 @@ inline void App::applyMessage(const Json&m){
    const bool sameRow=following&&rowAt(nextTime)==index&&focusRow(nextTime,index)==focusIndex;
    if(seekState=="confirmed"||seekState=="failed")cancelSeek();
    const bool animate=!untimed&&valid&&nextValid&&seekState!="failed"&&seekState!="pending"&&(changed||seekState=="confirmed");
-   connectionStale=false;if(error=="disconnected")error.clear();
+   connectionStale=false;
+   if(error=="disconnected"||(error=="seek-timeout"&&nextValid&&seekState!="pending"))error.clear();
    playing=nextPlaying;offset=nextOffset;if(nextDuration>0)duration=nextDuration;
    // Retain the displayed geometry before accepting the new playback anchor.
    if(animate)seekTo(incoming);

@@ -4,18 +4,18 @@
 struct PlaybackState {
  bool playing=false,valid=false,hasClock=false,freezePlayback=false;
  double position=0,anchor=0,duration=0,offset=0;
- bool seekPending=false;
  uint64_t seekSerial=0,seekRequest=0;
- double seekStarted=0,seekFallback=0;
+ bool seeking()const{return seekRequest!=0;}
 
  double current()const{
   return position+(playing&&valid&&!freezePlayback?std::max(0.,nowMs()-anchor):0.);
  }
  bool acceptsClock(const Json&m,const std::string& song)const{
   if(m["songId"].kind==Json::String&&m["songId"].s()!=song)return false;
-  if(seekRequest&&m["seekRequest"].n()!=double(seekRequest))return false;
+  if(!seeking())return true;
+  if(m["seekRequest"].n()!=double(seekRequest))return false;
   const auto& status=m["seekState"].text;
-  return !seekPending||status=="pending"||status=="confirmed"||status=="failed";
+  return status=="pending"||status=="confirmed"||status=="failed";
  }
  void resetTrack(){
   playing=valid=hasClock=false;

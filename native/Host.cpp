@@ -63,6 +63,15 @@ class App : private PlaybackState, private FrameScheduler {
  unsigned targetLossRetries=0,recoveryAttempts=0;
  static constexpr UINT_PTR RecoveryTimer=6;
  bool recoveryPending=false;
+ bool needsRecovery()const{
+  if(!target)return recoveryPending||recoveryAttempts!=0;
+  return target.flip()?fluidMode(background.mode)&&fluid.gpuFailed():target.retryable();
+ }
+ void refreshRecoveryBudget(){
+  if(!needsRecovery())return;
+  recoveryAttempts=0;
+  scheduleRecovery();
+ }
  void scheduleRecovery(){
   static constexpr UINT delays[]={250,1000,4000};
   if(!recoveryPending&&renderVisible&&hwnd&&recoveryAttempts<std::size(delays))
@@ -71,12 +80,13 @@ class App : private PlaybackState, private FrameScheduler {
  void recoverGraphics(){
   KillTimer(hwnd,RecoveryTimer);
   if(!recoveryPending)return;
+  const bool retry=renderVisible&&!closing&&needsRecovery();
   recoveryPending=false;
-  if(closing)return;
+  if(!retry)return;
   ++recoveryAttempts;
-  if(!target.flip())discardTarget();
-  else if(fluid.gpuFailed()){graphics.clearBackground();fluid.releaseGpu();}
-  if(renderVisible)InvalidateRect(hwnd,nullptr,FALSE);
+  if(target.flip()){graphics.clearBackground();fluid.releaseGpu();}
+  else discardTarget();
+  InvalidateRect(hwnd,nullptr,FALSE);
  }
  Com<IDWriteTextFormat> mainFormat,secondaryFormat,metaFormat;
  Layout metaLayout,placeholder;int preludePreview=-1;std::map<int,LyricGroup>groups;InterludeAnimation preludeDots;LyricFlight flight;float secondaryRowHeight=0;
@@ -180,7 +190,7 @@ class App : private PlaybackState, private FrameScheduler {
   mainRowHeight=layout(L"Ag",mainFormat.get()).height;secondaryRowHeight=0;
   flight=LyricFlight();groups.clear();focusIndex=-999;transitionActive=false;layoutDirty=true;snapRow=true;
   resetLayoutCache();graphics.clearRowTextures();
-  placeholder=Layout();updatePlaceholders();save();update();scheduleLayoutWarmup();
+  placeholder=Layout();updatePlaceholders();save();update();
  }
  void rebuildMeta(){
   if(!metaFormat&&textFactory)makeFormat(metaFormat,11.5,DWRITE_FONT_WEIGHT_NORMAL);
@@ -210,7 +220,9 @@ class App : private PlaybackState, private FrameScheduler {
   if(SUCCEEDED(sink->Close()))heartGeometry=std::move(geo);
  }
  const std::shared_ptr<LyricLayout>& cachedLayout(size_t at);
- void scheduleLayoutWarmup();
+ bool warmupArmed=false;
+ void updateWarmupRange();
+ void syncWarmupTimer();
  void warmLyricLayouts();
  LyricGroup& group(int at);
  float groupScale(int at,int focus);
@@ -287,7 +299,13 @@ class App : private PlaybackState, private FrameScheduler {
  void draw(Graphics&g);
  void stopFrames();
  void setRenderVisible(bool visible);
- void schedule();
+ struct FrameTiming {double wall;bool flowing,fading;};
+ FrameTiming frameTiming()const{
+  const double wall=animationWall();
+  return {wall,backgroundAnimating(),backgroundCoverFading(wall)};
+ }
+ void schedule(FrameTiming timing);
+ void schedule(){schedule(frameTiming());}
  enum Dirty : unsigned {Controls=1,Deadline=2,Scene=4,Settings=8};
  unsigned dirty=0;
  void invalidate(unsigned changes);
@@ -297,7 +315,7 @@ class App : private PlaybackState, private FrameScheduler {
   if(SUCCEEDED(hr)){
    targetLossRetries=0;
    if(error=="render-target-failed")error.clear();
-   if(target.retryable()||(target.flip()&&fluidMode(background.mode)&&fluid.gpuFailed()))scheduleRecovery();
+   if(needsRecovery())scheduleRecovery();
    else{
     if(recoveryPending)KillTimer(hwnd,RecoveryTimer);
     recoveryPending=false;recoveryAttempts=0;
@@ -339,10 +357,10 @@ class App : private PlaybackState, private FrameScheduler {
  void report(const std::string&type,bool accepted=true,bool detailed=false);
  void command(const std::string&action,double pos=0);
  void focusMainWindow(){if(!ownerProcess.focusMainWindow(hwnd))command("focusMain");}
- void cancelSeek(){seekPending=false;seekRequest=0;KillTimer(hwnd,3);}
+ void cancelSeek(){seekRequest=0;KillTimer(hwnd,3);}
  void requestSeek(double target){
   if(!bridge)return;
-  if(!seekPending)seekFallback=current();seekStarted=nowMs();seekRequest=++seekSerial;seekPending=true;
+  seekRequest=++seekSerial;
   SetTimer(hwnd,3,3500,nullptr);
   command("seek",target);
  }

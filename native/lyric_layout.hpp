@@ -69,30 +69,32 @@ inline const std::shared_ptr<LyricLayout>& App::cachedLayout(size_t at){
   cached=std::move(built);lineBuildCalls++;return cached;
  }
 
-inline void App::scheduleLayoutWarmup(){
-  if(!hwnd)return;
+inline void App::updateWarmupRange(){
   const size_t focus=size_t(std::max(0,focusIndex));
   const size_t start=std::min(focus>16?focus-16:0,lines.size()>WarmCount?lines.size()-WarmCount:0);
   const size_t end=std::min(lines.size(),start+WarmCount);
-  if(end!=warmEnd||nextLayoutToWarm<start){
-   // Advance only over the newly exposed tail during normal playback.
-   if(end<warmEnd||nextLayoutToWarm<start)nextLayoutToWarm=start;
-   warmEnd=end;
-  }
-  if(renderVisible&&nextLayoutToWarm<warmEnd)SetTimer(hwnd,LayoutWarmupTimer,15,nullptr);
-  else KillTimer(hwnd,LayoutWarmupTimer);
+  // Only the newly exposed tail needs warming during forward playback.
+  if(end<warmEnd||nextLayoutToWarm<start)nextLayoutToWarm=start;
+  warmEnd=end;
+ }
+
+inline void App::syncWarmupTimer(){
+  const bool wanted=nextLayoutToWarm<warmEnd&&renderVisible&&!closing&&!seeking()&&
+                    flight.rows.empty()&&!resizing&&!systemMoving;
+  if(wanted==warmupArmed||!hwnd)return;
+  if(wanted)warmupArmed=SetTimer(hwnd,LayoutWarmupTimer,15,nullptr)!=0;
+  else{KillTimer(hwnd,LayoutWarmupTimer);warmupArmed=false;}
  }
 
 inline void App::warmLyricLayouts(){
-  if(!renderVisible||closing||nextLayoutToWarm>=warmEnd){KillTimer(hwnd,LayoutWarmupTimer);return;}
-  if(seekPending||!flight.rows.empty()||resizing||systemMoving)return;
+  if(!warmupArmed)return; // A cancelled timer may still have a queued message.
   // WM_TIMER lets painting and input take priority. Yield after a small batch.
   const double deadline=nowMs()+2;
   for(int count=0;count<8&&nextLayoutToWarm<warmEnd;++count){
    cachedLayout(nextLayoutToWarm++);
    if(nowMs()>=deadline)break;
   }
-  if(nextLayoutToWarm>=warmEnd)KillTimer(hwnd,LayoutWarmupTimer);
+  if(nextLayoutToWarm>=warmEnd)syncWarmupTimer();
  }
 
 inline LyricGroup& App::group(int at){
@@ -110,8 +112,13 @@ inline LyricGroup& App::group(int at){
 inline float App::groupScale(int at,int focus){return at==focus&&lyricView()!=LyricView::Prelude?1.f:contextFontSize/currentFontSize;}
 
 inline int App::layoutDistance(int at,int focus,int limit)const{
-  if(at<0||focus<0||at>=int(lines.size())||focus>=int(lines.size()))return limit;int distance=0;
-  auto bounds=browseIndex>=0?browseBounds():std::make_pair(-1,-1);for(int n=std::min(at,focus);n<std::max(at,focus);n++)if((browseIndex<0||(n>=bounds.first&&n<=bounds.second))&&++distance>=limit)break;return distance;
+  if(at<0||focus<0||at>=int(lines.size())||focus>=int(lines.size()))return limit;
+  int lo=std::min(at,focus),hi=std::max(at,focus);
+  if(browseIndex>=0){
+   const auto bounds=browseBounds();
+   lo=std::max(lo,bounds.first);hi=std::min(hi,bounds.second+1);
+  }
+  return std::clamp(hi-lo,0,limit);
  }
 
 inline float App::positionFor(int at,int focus,float anchorY){
@@ -257,7 +264,7 @@ inline void App::reflow(int desired,bool animate,bool captureRelease){
    }else{g.y.snap(target);g.zoom.snap(groupScale(n,desired));}
   }
   layoutAnchor=newAnchor;focusIndex=desired;
-  if(lines.size()>WarmCount&&flight.rows.empty())scheduleLayoutWarmup();
+  updateWarmupRange();
   for(auto it=groups.begin();it!=groups.end();){
    bool keep=std::find(wanted.begin(),wanted.end(),it->first)!=wanted.end();float y=it->second.y.value(now);
    if(!keep&&(!animate||!it->second.y.active(now)||y+it->second.renderedHeight(it->second.zoom.value(now))<viewportTop-8||y>viewportBottom+8))it=groups.erase(it);else ++it;
