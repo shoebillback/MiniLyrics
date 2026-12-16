@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace soft_light {
+inline constexpr unsigned outputWidth=192,outputHeight=72;
 struct Color {float r=0,g=0,b=0;};
 struct Palette {std::array<Color,4> colors{};};
 
@@ -150,7 +151,7 @@ inline Palette coverPalette(const std::vector<uint8_t>&pixels,unsigned width,uns
  for(size_t i=0;i<size_t(width)*height*4;i+=4){
   const auto*p=pixels.data()+i;
   if(p[3]<64)continue;
-  auto key=[&](int k){return std::min(15,p[k]*16/p[3]);};
+  auto key=[&](int k){return p[3]==255?p[k]>>4:std::min(15,p[k]*16/p[3]);};
   auto&bin=bins[key(2)*256+key(1)*16+key(0)];
   bin.r+=p[2];bin.g+=p[1];bin.b+=p[0];bin.alpha+=p[3];
  }
@@ -308,9 +309,17 @@ class Renderer {
  }
 
  bool coverFading(double elapsed)const{return elapsed<transitionAt+totalMs;}
+ struct Prepared {Palette palette;float exposure;};
+ static Prepared prepareCover(const std::vector<uint8_t>&pixels,unsigned width,unsigned height){
+  auto palette=coverPalette(pixels,width,height);
+  return {palette,estimateK(palette)};
+ }
  void setCover(const std::vector<uint8_t>&pixels,unsigned width,unsigned height,double elapsed,bool immediate,double phase=0,Motion motion=Motion::Natural,bool gradient=false){
-  const auto next=coverPalette(pixels,width,height);
-  const float nextK=estimateK(next);
+  setPrepared(prepareCover(pixels,width,height),elapsed,immediate,phase,motion,gradient);
+ }
+ void setPrepared(const Prepared&prepared,double elapsed,bool immediate,double phase,Motion motion,bool gradient){
+  const auto&next=prepared.palette;
+  const float nextK=prepared.exposure;
   if(immediate){
    currentK=nextK;current=next;transitionAt=elapsed-totalMs;inheritedWarp=0;return;
   }
@@ -350,7 +359,7 @@ class Renderer {
        x*aspect,p.y+p.travelY*(!natural?std::sin(t*1.21f):noise(t*.235f,channel+1)),
        c*c*a+s*s*b,2.f*c*s*(a-b),s*s*a+c*c*b};
   }
-  return {spots,base,aspect,192,72,
+  return {spots,base,aspect,outputWidth,outputHeight,
           .065f*std::sin(seconds*.31f),.045f*std::cos(seconds*.43f),
           warp,seconds,k,flow?1.f:0.f};
  }
@@ -380,15 +389,15 @@ class Renderer {
   return previousK+(currentK-previousK)*t;
  }
  public:
- Frame frame(float viewWidth,float viewHeight,double elapsed,double phase,Motion motion=Motion::Natural)const{
+ Frame frame(float viewWidth,float viewHeight,double elapsed,double phase,Motion motion=Motion::Natural,bool deform=true)const{
   return makeFrame(paletteAt(elapsed),viewWidth/viewHeight,motionSeconds(phase),motion,
-                   warpAt(elapsed),motion==Motion::Classic?0.f:exposureAt(elapsed));
+                   deform?warpAt(elapsed):0.f,motion==Motion::Classic?0.f:exposureAt(elapsed));
  }
 #if defined(__GNUC__) && !defined(__clang__)
  __attribute__((optimize("O3")))
 #endif
- void draw(unsigned width,unsigned height,float viewWidth,float viewHeight,double elapsed,double phase,std::vector<uint8_t>&pixels,Motion motion=Motion::Natural)const{
-  const auto data=frame(viewWidth,viewHeight,elapsed,phase,motion);
+ void draw(unsigned width,unsigned height,float viewWidth,float viewHeight,double elapsed,double phase,std::vector<uint8_t>&pixels,Motion motion=Motion::Natural,bool deform=true)const{
+  const auto data=frame(viewWidth,viewHeight,elapsed,phase,motion,deform);
   const auto&spots=data.spots;
   const auto base=data.base;
   const float aspect=data.aspect;
@@ -412,18 +421,30 @@ class Renderer {
     }
    };
    if(!data.warp&&!data.autoFlow)for(size_t i=0;i<spots.size();++i)project(spots[i],columns[i]);
+   // Separate the two independent waves into row and column terms.
+   // Keep the coupled displacements below in their original order.
+   struct Wave {float s,c;};
+   auto waveAt=[](float angle){return Wave{std::sin(angle),std::cos(angle)};};
+   std::array<Wave,tile> horizontal,vertical;
+   if(data.autoFlow)for(unsigned j=0;j<n;++j){
+    const float u=(left+j+.5f)/width;
+    horizontal[j]=waveAt(5.6f*u);
+    vertical[j]=waveAt(3*u);
+   }
    for(unsigned y=0;y<height;++y){
     const float py=(y+.5f)/height;
     std::array<Color,tile> row;
     std::fill_n(row.begin(),n,base);
     if(data.warp||data.autoFlow){
      const float t=data.seconds,wy=.13f*std::sin(5*py+.58f*t),wave=.14f*std::sin(4.1f*py+.36f*t);
+     Wave x{},yWave{};
+     if(data.autoFlow){x=waveAt(-2.5f*py-.27f*t);yWave=waveAt(6*py+.29f*t);}
      for(unsigned j=0;j<n;++j){
       const float u=(left+j+.5f)/width,z=2*u-1;
       float px=u*aspect,v=py+(1-z*z)*(data.bend+3*z*data.twist);
       if(data.autoFlow){
-       const float dx=wave+.105f*std::sin(5.6f*u-2.5f*py-.27f*t);
-       const float dy=.12f*std::sin(6.4f*u+2.3f*dx-.32f*t)+.065f*std::cos(6*py+3*u+.29f*t);
+       const float dx=wave+.105f*(horizontal[j].s*x.c+horizontal[j].c*x.s);
+       const float dy=.12f*std::sin(6.4f*u+2.3f*dx-.32f*t)+.065f*(vertical[j].c*yWave.c-vertical[j].s*yWave.s);
        px+=dx+.087f*std::sin(4*dy+3*py+.22f*t);
        v+=dy;
       }

@@ -93,7 +93,7 @@ inline void App::applyMessage(const Json&m){
    if(contentChanged||modeChanged)updatePlaceholders();
    revision=m["revision"].n();error.clear();
    if(contentChanged||modeChanged)update();
-   if(contentChanged)scheduleLayoutWarmup();
+   if(contentChanged&&!sync.batching)scheduleLayoutWarmup();
    report("lyrics-ack");
   }else if(type=="clock"){
    if(!acceptsClock(m,songId))return;

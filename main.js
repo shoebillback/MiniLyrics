@@ -1,5 +1,5 @@
 (function(){
-const MINILYRICS_VERSION="0.9.27";
+const MINILYRICS_VERSION="0.9.28";
 /* MiniLyrics, GPL-3.0-or-later. Pure normalization shared by plugin and tests. */
 (function (root) {
   'use strict';
@@ -1272,7 +1272,7 @@ window.MiniLyricsSettingsView=()=>{
     if(retired||revision!==backgroundRenderer){
       if(revision==='soft-light-v1'){
         if([4,5].includes(background.mode))background.mode=defaultBackground;
-      }else if(!retired){background.mode=defaultBackground;background.animated=true;}
+      }else if(!retired&&(revision||background.mode!==0)){background.mode=defaultBackground;background.animated=true;}
       if(saveConfig('background',{...background}))saveConfig('backgroundRenderer',backgroundRenderer);
     }
   }catch{background=normalizeBackground();}
@@ -1684,12 +1684,15 @@ window.MiniLyricsSettingsView=()=>{
     return own.connection;
   }
   function queueReconnect(own,delay=1000){
-    if(!ownsWindow(own)||own.connection||socket?.readyState===1)return;
+    if(!ownsWindow(own)||own.failures>=MAX_RECONNECT_FAILURES||own.connection||socket?.readyState===1)return;
     clearTimeout(reconnectTimer);
     reconnectTimer=setTimeout(async()=>{
       reconnectTimer=null;if(!ownsWindow(own)||busy||socket?.readyState===1)return;
       if(await connectWindow(own)||!ownsWindow(own)||busy)return;
-      if(++own.failures>=MAX_RECONNECT_FAILURES)endWindow('小窗连接失败，请重新打开');
+      if(++own.failures>=MAX_RECONNECT_FAILURES){
+        // Keep the token for an explicit reopen or close, but stop automatic probes.
+        status='小窗连接失败，请重新打开';refreshStatus();
+      }
       else queueReconnect(own,2000);
     },delay);
   }
@@ -1706,6 +1709,7 @@ window.MiniLyricsSettingsView=()=>{
         if(!ownsWindow(previous))return;
         if(recovered){send({type:'show'});return;}
         endWindow('正在重新打开小窗');
+        retireWindow(previous);
         busy=true;refreshShortcut();
       }
       ownSession=++session;
@@ -1849,7 +1853,7 @@ window.MiniLyricsSettingsView=()=>{
     addRow(backgroundSection,'背景样式',mode,{labelFor:mode.id});
     addRow(backgroundSection,'动态流动',animated,{labelFor:animated.id});
     addRow(backgroundSection,'流动速度',[speed,speedSeg.group],{labelFor:speed.id});
-    addRow(backgroundSection,'背景帧率',[rate,rateSeg.group],{labelFor:rate.id,hint:'FPS · 仅动态流动时生效'});
+    addRow(backgroundSection,'背景帧率',[rate,rateSeg.group],{labelFor:rate.id,hint:'FPS · 控制流动和换色过渡帧率'});
     refreshControls();
     el.append(lyricsSection,windowSection,backgroundSection);
     const footer=create('footer','ml-footer'),links=create('div','ml-links');

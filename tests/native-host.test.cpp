@@ -23,7 +23,14 @@ namespace {
 #undef NOMINMAX
 #define GetCursorPos readCursor
 #define TrackMouseEvent trackMouse
+#include <d3d11.h>
+static HRESULT deviceFault=S_OK;
+template<class... Args> HRESULT testDevice(Args... args){
+ return FAILED(deviceFault)?deviceFault:D3D11CreateDevice(args...);
+}
+#define D3D11CreateDevice testDevice
 #include "../native/Host.cpp"
+#undef D3D11CreateDevice
 #undef TrackMouseEvent
 #undef GetCursorPos
 #include <iostream>
@@ -448,6 +455,16 @@ struct NativeTest {
   Fixture f;auto&a=f.a;f.lines();f.layout(4,4);
   a.cover.width=a.cover.height=2;a.cover.pixels=red;a.fluid.setCover(red,2,2,0,true);a.fluid.prepare(s,0,0);auto retained=a.fluid.pixels;a.loadCover(L"https://example.invalid/pending");a.fluid.prepare(s,0,0);require(a.fluid.pixels==retained&&a.cover.pixels==red,"pending download retains artwork and background");
   auto stale=std::make_unique<CoverData>();stale->epoch=a.coverEpoch-1;stale->width=stale->height=2;stale->pixels=blue;a.onCover(std::move(stale));require(a.cover.pixels==red,"late cover result cannot replace current artwork");
+  { Fixture emptyFixture;auto& a=emptyFixture.a;
+  CoverData prepared;prepared.pixels=red;prepared.width=prepared.height=2;prepared.prepare(1);
+  require(prepared.palette&&prepared.preparedSide==1&&prepared.scaled==resampleCoverSquare(red,2,2,1),"worker uses the display filter at the requested size");
+  a.bgA=prepared.gradient.a;a.bgB=prepared.gradient.b;
+  auto empty=std::make_unique<CoverData>();empty->epoch=a.coverEpoch;
+  a.onCover(std::move(empty));
+  require(a.bgA.r==CoverGradient{}.a.r&&a.bgB.b==CoverGradient{}.b.b&&a.cover.pixels.empty(),"empty artwork clears previous static colors");
+  soft_light::Renderer frozen;frozen.setCover(red,2,2,0,false);
+  require(frozen.frame(360,130,300,0,soft_light::Motion::Auto,false).warp==0&&frozen.frame(360,130,300,0,soft_light::Motion::Auto,true).warp>0,"disabled motion skips transition warp");
+  }
   for(int mode:{4,5,7,6})for(int fps:{10,15,30,45,60}){Json options=Json::obj();options["mode"]=mode;options["fps"]=fps;options["animated"]=true;a.readBackground(options);f.interval(21000);expectNear(a.framePeriod,1000./fps,"background uses selected independent frame rate");}
   a.background.animated=false;expectNear(f.interval(21000),200,"static fluid does not force background frames");a.background.mode=0;a.background.animated=true;expectNear(f.interval(21000),200,"gradient preserves idle scheduling");
   f.layout(10);a.background.mode=SoftLightBackgroundMode;a.playing=false;a.update();require(!a.frameRunning,"paused background stops scheduling");a.playing=true;a.valid=false;a.update();require(!a.frameRunning,"stalled playback freezes background");
@@ -836,6 +853,19 @@ struct NativeTest {
   require(a.renderCalls==calls&&GetUpdateRect(a.hwnd,nullptr,FALSE),"a burst invalidates once without synchronous paints");
   UpdateWindow(a.hwnd);require(a.renderCalls==calls+1&&a.error.empty(),"one WM_PAINT draws the final batched state");
   require(a.fluid.gpuReady(),a.fluid.gpuError.c_str());
+  {
+   Surface capture;
+   auto*live=a.fluid.sharedOutput();const auto revision=a.fluid.revision;
+   capture.target->BeginDraw();
+   a.drawBackground(capture.g,D2D1::RoundedRect(D2D1::RectF(0,0,a.width,a.height),17,17));
+   check(capture.target->EndDraw());
+   require(live&&a.fluid.sharedOutput()==live&&a.fluid.revision==revision&&!capture.g.sharedBackground,"offscreen draw preserves live GPU texture and clock bucket");
+   CoverData image;image.width=image.height=8;image.pixels.assign(8*8*4,255);image.prepare(4);
+   capture.g.updateCover(image,4);
+   require(capture.g.cover->GetPixelSize().width==4&&capture.g.coverOpaque,"prepared image uploads at original DPI");
+   capture.g.updateCover(image,6);
+   require(capture.g.cover->GetPixelSize().width==6,"DPI change while loading resamples from source");
+  }
   metrics["sharedTexture"]=a.fluid.sharedOutput()!=nullptr;
   std::cout<<"Background path: "<<(a.fluid.sharedOutput()?"shared":"readback")<<" flip="<<a.target.flip()<<" hardware="<<a.hardware<<"\n";
   if(a.target.flip())for(int mode:{4,5,7}){
@@ -899,6 +929,26 @@ struct NativeTest {
   require(a.fluid.gpuReady()&&a.error.empty(),"soft light resumes after gradient");
   a.finishDraw(D2DERR_RECREATE_TARGET);UpdateWindow(a.hwnd);
   require(a.target&&a.error.empty()&&a.fluid.gpuReady(),"recreate target restores background and graphics");
+  a.playing=false;
+  deviceFault=DXGI_ERROR_DEVICE_REMOVED;
+  a.finishDraw(D2DERR_RECREATE_TARGET);UpdateWindow(a.hwnd);
+  require(!a.target.flip()&&a.recoveryPending,"temporary device failure schedules recovery during pause");
+  deviceFault=S_OK;
+  SendMessageW(a.hwnd,WM_TIMER,App::RecoveryTimer,0);UpdateWindow(a.hwnd);
+  require(a.target.flip()&&a.fluid.gpuReady()&&!a.recoveryPending&&!a.recoveryAttempts,"paused window recovers flip and shader");
+  a.graphics.clearBackground();a.fluid.releaseGpu();a.fluid.softFailed=true;
+  InvalidateRect(a.hwnd,nullptr,FALSE);UpdateWindow(a.hwnd);
+  require(a.recoveryPending,"shader fallback schedules retry");
+  SendMessageW(a.hwnd,WM_TIMER,App::RecoveryTimer,0);UpdateWindow(a.hwnd);
+  require(a.fluid.gpuReady()&&!a.recoveryPending,"shader recovers without restarting host");
+  deviceFault=E_FAIL;
+  a.finishDraw(D2DERR_RECREATE_TARGET);UpdateWindow(a.hwnd);
+  for(int i=0;i<3;i++){SendMessageW(a.hwnd,WM_TIMER,App::RecoveryTimer,0);UpdateWindow(a.hwnd);}
+  require(!a.recoveryPending&&a.recoveryAttempts==3&&a.target&&!a.target.flip(),"persistent failure stops retrying and keeps usable fallback");
+  deviceFault=S_OK;
+  a.finishDraw(D2DERR_RECREATE_TARGET);UpdateWindow(a.hwnd);
+  require(a.target.flip()&&a.fluid.gpuReady(),"later device reset can recover after budget exhausted");
+  a.playing=true;
   FluidBackground fallback;fallback.softFailed=true;fallback.gpuError="isolated device failure";BackgroundSettings settings;
   fallback.prepare(settings,0,0);auto first=fallback.pixels;fallback.prepare(settings,1000,1000);
   require(!fallback.gpuReady()&&fallback.gpuError=="isolated device failure"&&fallback.pixels!=first,"known GPU failure uses the persistent CPU fallback");

@@ -37,12 +37,21 @@ inline void App::prepareBackground(ID2D1RenderTarget* live){
 inline void App::drawBackground(Graphics&g,const D2D1_ROUNDED_RECT&card){
   if(background.mode==0){g.target->FillRoundedRectangle(card,g.gradient.get());return;}
   // Offscreen captures use their own software target.
-  if(g.target!=target.get())prepareBackground(nullptr);
+  std::optional<FluidBackground> capture;
+  if(g.target!=target.get()){
+   if(fluid.gpuReady()){
+    capture.emplace(fluid.snapshot());
+    const double wall=animationWall();
+    capture->setSize(width,height);
+    capture->prepare(background,backgroundClock.time(wall),backgroundClock.position(wall));
+    g.clearBackground();
+   }else prepareBackground(nullptr);
+  }
   if(background.mode==BreathingBackgroundMode){
    g.drawBreathing(card,fluid.gradient,width,height);
    return;
   }
-  g.bindBackground(fluid);
+  g.bindBackground(capture?*capture:fluid);
   const auto size=g.background->GetSize();
   g.backgroundBrush->SetTransform(D2D1::Matrix3x2F::Scale(width/size.width,height/size.height));g.target->FillRoundedRectangle(card,g.backgroundBrush.get());
  }

@@ -93,7 +93,10 @@ struct Graphics {
   }
   backgroundRevision=source.revision;
  }
- void clear(){clearRowTextures();metaFadeBrush.reset();sweepFadeBrush.reset();sweepFadeHigh=-1.f;sweepBrush.reset();clearBackground();coverBrush.reset();cover.reset();coverTargetSide=0;coverOpaque=true;gradient.reset();brush.reset();target=nullptr;}
+ Com<ID2D1DCRenderTarget> glowTarget;
+ Com<ID2D1SolidColorBrush> glowWhite;
+ void resetGlowTarget(){glowWhite.reset();glowTarget.reset();}
+ void clear(){resetGlowTarget();clearRowTextures();metaFadeBrush.reset();sweepFadeBrush.reset();sweepFadeHigh=-1.f;sweepBrush.reset();clearBackground();coverBrush.reset();cover.reset();coverTargetSide=0;coverOpaque=true;gradient.reset();brush.reset();target=nullptr;}
  void resize(float w,float h){if(gradient)gradient->SetEndPoint(D2D1::Point2F(w,h*.5f));}
  ID2D1LinearGradientBrush* ensureMetaFadeBrush(float fadeStart,float fadeEnd){
   if(!target)return nullptr;
@@ -340,8 +343,6 @@ struct Graphics {
   const UINT pxH=std::max(1u,UINT(std::ceil((inkBottom+padDip-originY)*s)));
   const uint64_t byteCount=uint64_t(pxW)*pxH*4ull;
   if(pxW>shelfMaxW||pxH>maxBmp||byteCount>maxAtlasBytes||!reserveRowTextureBytes(rowSerial,size_t(byteCount))){gt.failed=true;return gt;}
-  Com<ID2D1Factory> fac;target->GetFactory(fac.put());
-  if(!fac){gt.failed=true;return gt;}
   struct DibGuard {
    HDC dc=nullptr;HBITMAP bmp=nullptr;HGDIOBJ old=nullptr;BYTE* bits=nullptr;
    ~DibGuard(){if(old&&dc)SelectObject(dc,old);if(bmp)DeleteObject(bmp);if(dc)DeleteDC(dc);}
@@ -352,17 +353,22 @@ struct Graphics {
   if(!dib.dc||!dib.bmp||!dib.bits){gt.failed=true;return gt;}
   dib.old=SelectObject(dib.dc,dib.bmp);
   std::memset(dib.bits,0,size_t(byteCount));
-  Com<ID2D1DCRenderTarget> dcRt;
-  const auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),dpi,dpi);
-  if(FAILED(fac->CreateDCRenderTarget(&props,dcRt.put()))){gt.failed=true;return gt;}
+  if(!dib.old||dib.old==HGDI_ERROR){gt.failed=true;return gt;}
+  if(!glowTarget){
+   Com<ID2D1Factory> fac;target->GetFactory(fac.put());
+   const auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),dpi,dpi);
+   if(!fac||FAILED(fac->CreateDCRenderTarget(&props,glowTarget.put()))){gt.failed=true;return gt;}
+   glowTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  }
   RECT bindRect{0,0,LONG(pxW),LONG(pxH)};
-  if(FAILED(dcRt->BindDC(dib.dc,&bindRect))){gt.failed=true;return gt;}
-  dcRt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-  Com<ID2D1SolidColorBrush> white;
-  if(FAILED(dcRt->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White),white.put()))){gt.failed=true;return gt;}
-  dcRt->BeginDraw();dcRt->Clear(D2D1::ColorF(0.f,0.f,0.f,0.f));
-  dcRt->DrawTextLayout(D2D1::Point2F(-originX,-originY),item.value.get(),white.get(),D2D1_DRAW_TEXT_OPTIONS_NONE);
-  if(FAILED(dcRt->EndDraw())){gt.failed=true;return gt;}
+  glowTarget->SetDpi(dpi,dpi);
+  if(FAILED(glowTarget->BindDC(dib.dc,&bindRect))||
+     (!glowWhite&&FAILED(glowTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White),glowWhite.put())))){
+   resetGlowTarget();gt.failed=true;return gt;
+  }
+  glowTarget->BeginDraw();glowTarget->Clear(D2D1::ColorF(0.f,0.f,0.f,0.f));
+  glowTarget->DrawTextLayout(D2D1::Point2F(-originX,-originY),item.value.get(),glowWhite.get(),D2D1_DRAW_TEXT_OPTIONS_NONE);
+  if(FAILED(glowTarget->EndDraw())){resetGlowTarget();gt.failed=true;return gt;}
   GdiFlush();
   const size_t nPix=size_t(pxW)*pxH;
   std::vector<float> src(nPix,0.f);
@@ -409,8 +415,7 @@ struct Graphics {
   evictRowTextures(serial,budget);
   return totalRowTextureBytes<=budget;
  }
- RowTexture* acquireRowTexture(const LyricLayout&content,bool needMain,bool needWords,bool needSubtitle){
-  if(!target||content.serial==0)return nullptr;
+ RowTexture& rowEntry(const LyricLayout&content){
   FLOAT dx=96.f,dy=96.f;target->GetDpi(&dx,&dy);
   const float dpi=dx>0.f?dx:96.f;
   auto& entry=rowTextures[content.serial];
@@ -418,9 +423,22 @@ struct Graphics {
    totalRowTextureBytes-=std::min(totalRowTextureBytes,entry.bytes());
    entry=RowTexture{};entry.dpi=dpi;
   }
+  IDWriteTextLayout* firstWordPtr=content.glyphs.empty()?nullptr:content.glyphs.front().layout.value.get();
+  if(entry.wordCountKey!=content.glyphs.size()||entry.firstWordKey!=firstWordPtr){
+   totalRowTextureBytes-=std::min(totalRowTextureBytes,entry.words.bytes);
+   entry.words=TextAtlas{};
+   for(const auto&kv:entry.glows)totalRowTextureBytes-=std::min(totalRowTextureBytes,kv.second.bytes);
+   entry.glows.clear();
+   entry.wordCountKey=content.glyphs.size();entry.firstWordKey=firstWordPtr;
+  }
+  return entry;
+ }
+ RowTexture* acquireRowTexture(const LyricLayout&content,bool needMain,bool needWords,bool needSubtitle){
+  if(!target||content.serial==0)return nullptr;
+  auto&entry=rowEntry(content);
+  const float dpi=entry.dpi;
   IDWriteTextLayout* mainPtr=content.main.value.get();
   IDWriteTextLayout* subPtr=content.subtitle.value.get();
-  IDWriteTextLayout* firstWordPtr=content.glyphs.empty()?nullptr:content.glyphs.front().layout.value.get();
   auto replaceAtlas=[&](TextAtlas&slot,TextAtlas next){
    totalRowTextureBytes-=std::min(totalRowTextureBytes,slot.bytes);
    slot=std::move(next);
@@ -428,12 +446,6 @@ struct Graphics {
   };
   if(entry.mainKey!=mainPtr){replaceAtlas(entry.main,TextAtlas{});entry.mainKey=mainPtr;}
   if(entry.subKey!=subPtr){replaceAtlas(entry.subtitle,TextAtlas{});entry.subKey=subPtr;}
-  if(entry.wordCountKey!=content.glyphs.size()||entry.firstWordKey!=firstWordPtr){
-   replaceAtlas(entry.words,TextAtlas{});
-   for(const auto&kv:entry.glows)totalRowTextureBytes-=std::min(totalRowTextureBytes,kv.second.bytes);
-   entry.glows.clear();
-   entry.wordCountKey=content.glyphs.size();entry.firstWordKey=firstWordPtr;
-  }
   if(needMain&&!entry.main.ready&&!entry.main.failed&&mainPtr){
    replaceAtlas(entry.main,rasterizeLayouts({&content.main},dpi,content.serial));
   }
@@ -451,21 +463,8 @@ struct Graphics {
  }
  GlowTexture* acquireGlowTexture(const LyricLayout&content,size_t wordIdx,float fontSize){
   if(!target||content.serial==0||wordIdx>=content.glyphs.size())return nullptr;
-  FLOAT dx=96.f,dy=96.f;target->GetDpi(&dx,&dy);
-  const float dpi=dx>0.f?dx:96.f;
-  auto& entry=rowTextures[content.serial];
-  if(std::abs(entry.dpi-dpi)>.01f){
-   totalRowTextureBytes-=std::min(totalRowTextureBytes,entry.bytes());
-   entry=RowTexture{};entry.dpi=dpi;
-  }
-  IDWriteTextLayout* firstWordPtr=content.glyphs.empty()?nullptr:content.glyphs.front().layout.value.get();
-  if(entry.wordCountKey!=content.glyphs.size()||entry.firstWordKey!=firstWordPtr){
-   totalRowTextureBytes-=std::min(totalRowTextureBytes,entry.words.bytes);
-   entry.words=TextAtlas{};
-   for(const auto&kv:entry.glows)totalRowTextureBytes-=std::min(totalRowTextureBytes,kv.second.bytes);
-   entry.glows.clear();
-   entry.wordCountKey=content.glyphs.size();entry.firstWordKey=firstWordPtr;
-  }
+  auto&entry=rowEntry(content);
+  const float dpi=entry.dpi;
   auto& slot=entry.glows[wordIdx];
   if(slot.ready&&std::abs(slot.fontSize-fontSize)>.01f){
    totalRowTextureBytes-=std::min(totalRowTextureBytes,slot.bytes);
@@ -490,13 +489,15 @@ struct Graphics {
   const std::vector<BYTE>*sourcePixels=&image.pixels;
   UINT uploadW=image.width,uploadH=image.height;
   const UINT srcSide=std::min(image.width,image.height);
-  if(targetSidePx>0&&srcSide>targetSidePx){
+  const bool prepared=image.palette&&image.preparedSide==targetSidePx;
+  if(prepared&&!image.scaled.empty()){
+   sourcePixels=&image.scaled;uploadW=uploadH=targetSidePx;
+  }else if(!prepared&&targetSidePx>0&&srcSide>targetSidePx){
    scaled=resampleCoverSquare(image.pixels,image.width,image.height,targetSidePx);
    if(!scaled.empty()){sourcePixels=&scaled;uploadW=uploadH=targetSidePx;}
   }
   coverTargetSide=targetSidePx;
-  bool opaque=true;for(size_t i=3;i<sourcePixels->size();i+=4)if((*sourcePixels)[i]<255){opaque=false;break;}
-  coverOpaque=opaque;
+  coverOpaque=prepared?image.opaque:coverIsOpaque(*sourcePixels);
   if(cover&&cover->GetPixelSize().width==uploadW&&cover->GetPixelSize().height==uploadH){
    check(cover->CopyFromMemory(nullptr,sourcePixels->data(),uploadW*4));
    if(!coverBrush)check(target->CreateBitmapBrush(cover.get(),D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_CLAMP,D2D1_EXTEND_MODE_CLAMP,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR),coverBrush.put()));

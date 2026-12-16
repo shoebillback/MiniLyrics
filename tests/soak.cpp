@@ -29,23 +29,25 @@ struct NativeTest {
   a.rebuildNextVocalTimes();a.updatePlaceholders();
   ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);
   Json clock=Json::obj();clock["type"]="clock";clock["songId"]="a";clock["valid"]=true;clock["duration"]=2000000;
-  const int modes[]={0,0,4,1};
-  std::cout<<"second,mode,frames,cpuMs,privateBytes,handles,gdi,ac,batteryPercent,dischargeMw"<<std::endl;
+  constexpr int modes[]={0,0,4,5,6,7};
+  constexpr int cycle=10*std::size(modes);
+  std::cout<<"second,mode,playing,backend,frames,cpuMs,privateBytes,handles,gdi,ac,batteryPercent,dischargeMw"<<std::endl;
   if(accelerated){
    a.testWall=true;a.freezePlayback=true;
    // This deliberately skips intermediate frames. Only compare resource retention.
   }
   for(int sec=0;sec<seconds;++sec){
    if(accelerated)a.testWallMs=sec*1000.;
-   int phase=(sec/10)%4;
+   int phase=(sec%cycle)/10;
+   int mode=fixedMode<0?modes[phase]:fixedMode;
    if(sec%10==0){
-    Json cfg=Json::obj();cfg["mode"]=fixedMode<0?modes[phase]:fixedMode;cfg["animated"]=true;cfg["fps"]=60;
+    Json cfg=Json::obj();cfg["mode"]=mode;cfg["animated"]=true;cfg["fps"]=60;
     if(a.readBackground(cfg))a.update();
    }
    auto frames=a.renderCalls;double before=cpu(),start=nowMs();
    for(int n=0;n<(accelerated?1:4);++n){
     clock["playing"]=phase!=0;
-    clock["position"]=double((sec/40)*30000+(phase?((sec%40)-10)*1000+n*250:0));
+    clock["position"]=double((sec/cycle)*(cycle-10)*1000+(phase?((sec%cycle)-10)*1000+n*250:0));
     if(accelerated)clock["position"]=std::fmod(clock["position"].n(),2000000.);
     a.receive(clock);
     if(accelerated){
@@ -65,7 +67,7 @@ struct NativeTest {
     }
    }
    if(!a.error.empty())throw std::runtime_error(a.error);
-   if(accelerated&&sec%40!=39)continue;
+   if(accelerated&&sec%10!=9&&sec+1!=seconds)continue;
    PROCESS_MEMORY_COUNTERS_EX mem{};DWORD handles=0;
    GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&mem,sizeof(mem));
    GetProcessHandleCount(GetCurrentProcess(),&handles);
@@ -73,7 +75,7 @@ struct NativeTest {
    SYSTEM_BATTERY_STATE battery{};
    auto status=CallNtPowerInformation(SystemBatteryState,nullptr,0,&battery,sizeof(battery));
    int mw=status==0&&battery.Discharging&&battery.Rate!=0xffffffff?std::abs(int(battery.Rate)):-1;
-   std::cout<<sec<<","<<phase<<","<<(a.renderCalls-frames)<<","<<cpu()-before<<","<<mem.PrivateUsage<<","<<handles<<","<<GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<<","<<int(power.ACLineStatus)<<","<<int(power.BatteryLifePercent)<<","<<mw<<std::endl;
+   std::cout<<sec<<","<<mode<<","<<(phase!=0)<<","<<a.fluid.backend(mode)<<","<<(a.renderCalls-frames)<<","<<cpu()-before<<","<<mem.PrivateUsage<<","<<handles<<","<<GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<<","<<int(power.ACLineStatus)<<","<<int(power.BatteryLifePercent)<<","<<mw<<std::endl;
   }
   DestroyWindow(a.hwnd);CloseHandle(a.frameTimer);a.frameTimer=nullptr;
  }

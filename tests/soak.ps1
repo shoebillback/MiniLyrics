@@ -1,4 +1,4 @@
-param([ValidateRange(1,86400)][int]$Seconds=120,[string]$Label="soak",[switch]$Accelerated,[ValidateRange(-1,4)][int]$FixedMode=-1)
+param([ValidateRange(1,86400)][int]$Seconds=120,[string]$Label="soak",[switch]$Accelerated,[ValidateSet(-1,0,4,5,6,7)][int]$FixedMode=-1)
 $ErrorActionPreference="Stop"
 if($Label -notmatch '^[a-zA-Z0-9_-]+$'){throw 'Bad label'}
 $dir=Join-Path (Split-Path $PSScriptRoot) 'work'

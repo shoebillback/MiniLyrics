@@ -51,3 +51,9 @@ for(const mode of [4,5,6,7])test('background '+mode+' persists and respects moti
  const restored=fixture({config:saved});
  try{assert.deepEqual(plain(restored.diagnostics().background),{mode,animated:false,speed:2,fps:30})}finally{restored.dispose()}
 });
+
+test('explicit static settings without a renderer marker survive migration',()=>{
+ const background={mode:0,animated:false,speed:1,fps:30};
+ const f=fixture({config:{background}});
+ try{assert.deepEqual(plain(f.diagnostics().background),background);}finally{f.dispose();}
+});

@@ -23,7 +23,7 @@ test('cancellation while launcher is pending retires that host and permits a new
  }finally{f.dispose();}
 });
 const sessionKey='MiniLyrics.window';
-test('a crashed host retries ten times, clears its session and can be launched again',async()=>{
+test('ten failed retries stop polling but keep the host recoverable',async()=>{
  let dead=false;
  const f=fixture({socketBehavior:()=>dead?'refuse':null});
  try{
@@ -33,24 +33,41 @@ test('a crashed host retries ten times, clears its session and can be launched a
   for(let i=1;i<9;i++){f.advance(2000);await new Promise(setImmediate);}
   assert.equal(f.sockets.length-attemptsBefore,9);assert.ok(f.storage.has(sessionKey));
   f.advance(2000);await new Promise(setImmediate);
-  assert.equal(f.sockets.length-attemptsBefore,10);assert.equal(f.storage.has(sessionKey),false);
+  assert.equal(f.sockets.length-attemptsBefore,10);assert.equal(f.storage.has(sessionKey),true);
   assert.equal(f.context.__miniLyrics.getStatus(),'小窗连接失败，请重新打开');
   f.events.get('focus')();f.emitTimeline(12000);
   assert.equal(f.context.__miniLyrics.getStatus(),'小窗连接失败，请重新打开');
   f.advance(60000);await new Promise(setImmediate);
   assert.equal(f.sockets.length-attemptsBefore,10);
   dead=false;await f.open();
-  assert.equal(f.launches.length,2);assert.ok(f.storage.has(sessionKey));
+  assert.equal(f.launches.length,1);assert.ok(f.storage.has(sessionKey));
  }finally{f.dispose();}
 });
-test('opening probes the saved port once and replaces a socket that never answers the handshake',async()=>{
+test('opening retires the saved host and replaces a socket that never answers the handshake',async()=>{
  const port=42001,storage=new Map([[sessionKey,JSON.stringify({port,token:'a'.repeat(48)})]]);
  const f=fixture({storage,socketBehavior:url=>url.includes(':'+port+'/')?'silent':null});
  try{
   await f.open();
-  assert.equal(f.sockets.filter(ws=>ws.url.includes(':'+port+'/')).length,1);
+  assert.equal(f.sockets.filter(ws=>ws.url.includes(':'+port+'/')).length,2);
   assert.equal(f.sockets[0].readyState,3);assert.equal(f.launches.length,1);
+  const exit=f.sent.findIndex(m=>m.type==='exit');
+  assert.equal(f.sent[exit-1]?.token,'a'.repeat(48));
+  assert.equal(f.sent.filter(m=>m.type==='exit').length,1);
   assert.notEqual(JSON.parse(storage.get(sessionKey)).port,port);
   assert.equal(f.context.__miniLyrics.getStatus(),'已连接');
+ }finally{f.dispose();}
+});
+
+test('explicit close after ten refusals retires the old host with its saved token',async()=>{
+ let dead=false;
+ const f=fixture({socketBehavior:()=>dead?'refuse':null});
+ try{
+  await f.open();
+  const {token}=JSON.parse(f.storage.get(sessionKey));
+  dead=true;f.closeSocket();
+  for(let i=0;i<10;i++){f.advance(i?2000:1000);await new Promise(setImmediate);}
+  dead=false;close(f);await pump(f,()=>f.sent.some(m=>m.type==='exit'));
+  assert.deepEqual(f.sent.slice(-2),[{type:'hello',token},{type:'exit'}]);
+  assert.equal(f.storage.has(sessionKey),false);
  }finally{f.dispose();}
 });

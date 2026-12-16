@@ -38,7 +38,11 @@ static double clamp(double x,double lo,double hi){return std::max(lo,std::min(hi
 static std::wstring widen(const std::string&s){if(s.empty())return {};int n=MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),nullptr,0);if(n<=0)return {};std::wstring out(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),&out[0],n);return out;}
 static std::string narrow(const std::wstring&s){if(s.empty())return {};int n=WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),nullptr,0,nullptr,nullptr);std::string out(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),&out[0],n,nullptr,nullptr);return out;}
 static std::wstring env(const wchar_t*name){DWORD n=GetEnvironmentVariableW(name,nullptr,0);if(!n)return {};std::wstring out(n,0);GetEnvironmentVariableW(name,&out[0],n);out.resize(n-1);return out;}
-static void check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("Windows graphics initialization failed ("+std::to_string(uint32_t(hr))+")");}
+struct GraphicsFailure:std::runtime_error {
+ HRESULT code;
+ explicit GraphicsFailure(HRESULT hr):std::runtime_error("Windows graphics initialization failed ("+std::to_string(uint32_t(hr))+")"),code(hr){}
+};
+static void check(HRESULT hr){if(FAILED(hr))throw GraphicsFailure(hr);}
 #include "window_target.hpp"
 #include "lyric_model.hpp"
 #include "cover_loader.hpp"
@@ -56,7 +60,24 @@ class App : private PlaybackState, private FrameScheduler {
  Com<ID2D1Factory> factory;Com<IDWriteFactory> textFactory;Com<IWICImagingFactory> imaging;
  WindowTarget target;Graphics graphics;Com<ID2D1RoundedRectangleGeometry> coverClip;
  static constexpr unsigned MaxTargetLossRetries=3;
- unsigned targetLossRetries=0;
+ unsigned targetLossRetries=0,recoveryAttempts=0;
+ static constexpr UINT_PTR RecoveryTimer=6;
+ bool recoveryPending=false;
+ void scheduleRecovery(){
+  static constexpr UINT delays[]={250,1000,4000};
+  if(!recoveryPending&&renderVisible&&hwnd&&recoveryAttempts<std::size(delays))
+   recoveryPending=SetTimer(hwnd,RecoveryTimer,delays[recoveryAttempts],nullptr)!=0;
+ }
+ void recoverGraphics(){
+  KillTimer(hwnd,RecoveryTimer);
+  if(!recoveryPending)return;
+  recoveryPending=false;
+  if(closing)return;
+  ++recoveryAttempts;
+  if(!target.flip())discardTarget();
+  else if(fluid.gpuFailed()){graphics.clearBackground();fluid.releaseGpu();}
+  if(renderVisible)InvalidateRect(hwnd,nullptr,FALSE);
+ }
  Com<IDWriteTextFormat> mainFormat,secondaryFormat,metaFormat;
  Layout metaLayout,placeholder;int preludePreview=-1;std::map<int,LyricGroup>groups;InterludeAnimation preludeDots;LyricFlight flight;float secondaryRowHeight=0;
  std::vector<std::shared_ptr<LyricLayout>> lyricLayouts;
@@ -77,7 +98,7 @@ class App : private PlaybackState, private FrameScheduler {
  Com<ID2D1PathGeometry> playGeometry,heartGeometry;
  std::vector<Line> lines;std::vector<double> nextVocalTimes;
  CoverData cover;BackgroundSettings background;BackgroundClock backgroundClock;FluidBackground fluid;
- D2D1_COLOR_F bgA=D2D1::ColorF(33/255.f,42/255.f,66/255.f),bgB=D2D1::ColorF(76/255.f,67/255.f,99/255.f);
+ D2D1_COLOR_F bgA=cover.gradient.a,bgB=cover.gradient.b;
  D2D1_RECT_F artBounds{};float artRadius=10;TransportGeometry transport{};
  std::wstring settingsPath,capturePath,title=L"MiniLyrics",artist,coverUrl;std::string songId,error,lyricMode="waiting";
  double received=0,revision=0,rowSince=-1000,coverSince=-1000;
@@ -273,7 +294,16 @@ class App : private PlaybackState, private FrameScheduler {
  void update();
  void updateScene();
  void finishDraw(HRESULT hr){
-  if(SUCCEEDED(hr)){targetLossRetries=0;return;}
+  if(SUCCEEDED(hr)){
+   targetLossRetries=0;
+   if(error=="render-target-failed")error.clear();
+   if(target.retryable()||(target.flip()&&fluidMode(background.mode)&&fluid.gpuFailed()))scheduleRecovery();
+   else{
+    if(recoveryPending)KillTimer(hwnd,RecoveryTimer);
+    recoveryPending=false;recoveryAttempts=0;
+   }
+   return;
+  }
   if(hr!=static_cast<HRESULT>(D2DERR_RECREATE_TARGET)){error="draw-failed";return;}
   discardTarget();
   if(renderVisible&&targetLossRetries<MaxTargetLossRetries){++targetLossRetries;InvalidateRect(hwnd,nullptr,FALSE);}
@@ -291,7 +321,7 @@ class App : private PlaybackState, private FrameScheduler {
    graphics.trimColdRows(startTick,width,height,dpi);
    drew=true;
   }
-  catch(...){discardTarget();error="render-target-failed";}
+  catch(...){discardTarget();error="render-target-failed";scheduleRecovery();}
   EndPaint(hwnd,&ps);
   if(drew)finishDraw(hr);
  }
@@ -329,8 +359,8 @@ class App : private PlaybackState, private FrameScheduler {
   coverQueue=std::make_shared<CoverQueue>();auto queue=coverQueue;HWND window=hwnd;
   coverWorker=std::thread([queue,window]{
    CoverDownloader downloader;
-   for(;;){std::wstring url;uint64_t epoch;
-    {std::unique_lock<std::mutex> lock(queue->mutex);queue->changed.wait(lock,[&]{return queue->stop||queue->pending;});if(queue->stop)return;url=queue->url;epoch=queue->epoch;queue->pending=false;}
+   for(;;){std::wstring url;uint64_t epoch;UINT side;
+    {std::unique_lock<std::mutex> lock(queue->mutex);queue->changed.wait(lock,[&]{return queue->stop||queue->pending;});if(queue->stop)return;side=queue->side;url=queue->url;epoch=queue->epoch;queue->pending=false;}
     std::unique_ptr<CoverData> result;bool superseded=false;
     for(int attempt=0;attempt<3;attempt++){
      result=downloader.fetch(url,epoch,queue.get());
@@ -341,7 +371,9 @@ class App : private PlaybackState, private FrameScheduler {
      queue->changed.wait_for(lock,std::chrono::milliseconds(attempt==0?1000:3000),[&]{return queue->stop||queue->epoch!=epoch;});
      if(queue->stop)return;if(queue->epoch!=epoch){superseded=true;break;}
     }
-    if(superseded)continue;
+    if(superseded||queue->cancelled(epoch))continue;
+    try{result->prepare(side);}
+    catch(const std::exception&){result->status=CoverStatus::TransientError;result->pixels.clear();result->palette.reset();}
     std::lock_guard<std::mutex> lock(queue->mutex);
     if(queue->stop)return;
     if(queue->epoch==epoch&&PostMessageW(window,CoverReady,0,0))queue->ready=std::move(result);
@@ -349,16 +381,19 @@ class App : private PlaybackState, private FrameScheduler {
   });
  }
  void loadCover(const std::wstring&url){coverUrl=url;uint64_t epoch=++coverEpoch;if(!coverQueue)return;
-  {std::lock_guard<std::mutex> lock(coverQueue->mutex);coverQueue->url=url;coverQueue->epoch=epoch;coverQueue->pending=true;coverQueue->ready.reset();}coverQueue->changed.notify_one();
+  {std::lock_guard<std::mutex> lock(coverQueue->mutex);coverQueue->side=coverDisplayPixels();coverQueue->url=url;coverQueue->epoch=epoch;coverQueue->pending=true;coverQueue->ready.reset();}coverQueue->changed.notify_one();
  }
  void onCover(std::unique_ptr<CoverData> data){
   if(data->epoch!=coverEpoch||closing)return;
   if(data->status==CoverStatus::TransientError)coverUrl.clear();
+  if(!data->palette)data->prepare(coverDisplayPixels());
   cover=std::move(*data);
   const double coverWall=animationWall();
-  fluid.setCover(cover.pixels,cover.width,cover.height,backgroundClock.time(coverWall),
+  fluid.setPrepared(*cover.palette,backgroundClock.time(coverWall),
                  !backgroundPlaying(),background.mode,backgroundClock.position(coverWall));
-  coverSince=cover.pixels.empty()?-1000:nowMs();if(!cover.pixels.empty()){uint64_t r=0,g=0,b=0;for(size_t i=0;i<cover.pixels.size();i+=4){b+=cover.pixels[i];g+=cover.pixels[i+1];r+=cover.pixels[i+2];}float count=float(cover.pixels.size()/4);bgA=D2D1::ColorF((r/count*.3f+15)/255,(g/count*.3f+15)/255,(b/count*.3f+22)/255);bgB=D2D1::ColorF(std::min(100/255.f,bgA.r+24/255.f),std::min(100/255.f,bgA.g+17/255.f),std::min(120/255.f,bgA.b+30/255.f));}if(graphics.target){try{graphics.updateCover(cover,coverDisplayPixels());graphics.updateGradient(bgA,bgB,width,height);}catch(...){graphics.clear();}}update();
+  coverSince=cover.pixels.empty()?-1000:nowMs();
+  bgA=cover.gradient.a;bgB=cover.gradient.b;
+  if(graphics.target){try{graphics.updateCover(cover,coverDisplayPixels());graphics.updateGradient(bgA,bgB,width,height);}catch(...){graphics.clear();}}update();
  }
  void freezeConnection();
  void receive(const Json&m);
@@ -413,11 +448,11 @@ class App : private PlaybackState, private FrameScheduler {
  App():settingsPath(env(L"MINILYRICS_SETTINGS")){if(settingsPath.empty())settingsPath=env(L"LOCALAPPDATA")+L"\\MiniLyrics\\settings.json";
    try{std::ifstream f(std::filesystem::path(settingsPath),std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(f)),{});if(bytes.size()>65536)throw std::runtime_error("settings size");auto settings=JsonParser(bytes).parse();savedX=settings["X"].n(80);savedY=settings["Y"].n(80);positionInPixels=settings["PositionInPixels"].b();savedWidth=clamp(settings["Width"].n(360),360,900);savedHeight=clamp(settings["Height"].n(130),MinWindowHeight,240);top=settings["Top"].b(true);translation=settings["Translation"].b(true);fps=settings["Fps"].n(60)==60?60:30;
     readBackground(settings["Background"]);
-    const double oldMode=settings["Background"]["mode"].n();
+    const double oldMode=settings["Background"]["mode"].n(-1);
     const auto revision=settings["BackgroundRenderer"].s();
     if(revision=="soft-light-v1"){
      if(fluidMode(background.mode))background.mode=AutoFlowBackgroundMode;
-    }else if(revision!=SoftLightBackgroundRevision&&!(oldMode>=1&&oldMode<=3)){
+    }else if(revision!=SoftLightBackgroundRevision&&!(revision.empty()&&oldMode==0)&&!(oldMode>=1&&oldMode<=3)){
      background.mode=AutoFlowBackgroundMode;background.animated=true;
     }
     applyFontSizes(fontSizeFor(settings["FontSize"].n(::CurrentFontSize)));}catch(...){}

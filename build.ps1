@@ -31,7 +31,7 @@ try {
   'README.md','CHANGELOG.md','preview.png','build.ps1') + $scripts
  foreach ($directory in @('native','tests')) {
   $files += Get-ChildItem -LiteralPath (Join-Path $taskRoot $directory) -File -Recurse |
-   Where-Object { $_.Extension -in @('.cpp','.hpp','.cjs','.ps1','.md','.txt') } |
+   Where-Object { $_.Extension -in @('.cpp','.hpp','.cjs','.ps1','.txt') } |
    ForEach-Object { $_.FullName.Substring($taskRoot.Length + 1).Replace('\','/') }
  }
  foreach ($file in ($files | Sort-Object -Unique)) {

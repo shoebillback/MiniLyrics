@@ -1,8 +1,19 @@
 // MiniLyrics. GPL-3.0-or-later.
 #pragma once
 enum class CoverStatus {Ok,Empty,Cancelled,TransientError,PermanentError};
-struct CoverData {uint64_t epoch=0;CoverStatus status=CoverStatus::Empty;UINT width=0,height=0;std::vector<BYTE> pixels;};
+struct CoverGradient {
+ D2D1_COLOR_F a=D2D1::ColorF(33/255.f,42/255.f,66/255.f),b=D2D1::ColorF(76/255.f,67/255.f,99/255.f);
+};
+struct CoverData {uint64_t epoch=0;CoverStatus status=CoverStatus::Empty;UINT width=0,height=0;std::vector<BYTE> pixels;
+ CoverGradient gradient;
+ std::optional<soft_light::Renderer::Prepared> palette;
+ UINT preparedSide=0;
+ std::vector<BYTE> scaled;
+ bool opaque=true;
+ void prepare(UINT side);
+};
 struct CoverQueue {
+ UINT side=0;
  std::mutex mutex;std::condition_variable changed;bool stop=false,pending=false;std::wstring url;uint64_t epoch=0;
  std::unique_ptr<CoverData> ready;
  bool cancelled(uint64_t requestEpoch){std::lock_guard<std::mutex> lock(mutex);return stop||epoch!=requestEpoch;}
@@ -114,6 +125,26 @@ inline std::vector<BYTE> resampleCoverSquare(const std::vector<BYTE>&src,UINT sr
  return out;
 }
 
+inline bool coverIsOpaque(const std::vector<BYTE>&pixels){
+ for(size_t i=3;i<pixels.size();i+=4)if(pixels[i]<255)return false;
+ return true;
+}
+inline void CoverData::prepare(UINT side){
+ palette=soft_light::Renderer::prepareCover(pixels,width,height);
+ gradient={};
+ scaled.clear();
+ if(!pixels.empty()){
+  uint64_t r=0,g=0,b=0;
+  for(size_t i=0;i<pixels.size();i+=4){b+=pixels[i];g+=pixels[i+1];r+=pixels[i+2];}
+  const float count=float(pixels.size()/4);
+  gradient.a=D2D1::ColorF((r/count*.3f+15)/255,(g/count*.3f+15)/255,(b/count*.3f+22)/255);
+  gradient.b=D2D1::ColorF(std::min(100/255.f,gradient.a.r+24/255.f),std::min(100/255.f,gradient.a.g+17/255.f),std::min(120/255.f,gradient.a.b+30/255.f));
+  if(side&&std::min(width,height)>side)scaled=resampleCoverSquare(pixels,width,height,side);
+ }
+ opaque=coverIsOpaque(scaled.empty()?pixels:scaled);
+ preparedSide=side;
+}
+
 struct CoverDownloader {
  HINTERNET session=nullptr;Com<IWICImagingFactory> factory;bool comInit=false;
  CoverDownloader(){
@@ -178,7 +209,7 @@ private:
    Com<IWICBitmapDecoder> decoder;check(factory->CreateDecoderFromStream(stream.get(),nullptr,WICDecodeMetadataCacheOnLoad,decoder.put()));
    Com<IWICBitmapFrameDecode> frame;check(decoder->GetFrame(0,frame.put()));UINT w=0,h=0;check(frame->GetSize(&w,&h));if(!w||!h||w>8192||h>8192||uint64_t(w)*h>32*1024*1024)throw std::runtime_error("cover dimensions");
    // Keep enough detail for the 160-DIP cover at up to 300% display scaling.
-   // The animated background independently downsamples this artwork to 192px.
+   // Palette extraction uses the decoded pixels before display scaling.
    double scale=std::min(1.,512./std::max(w,h));out->width=std::max(1u,UINT(w*scale));out->height=std::max(1u,UINT(h*scale));
    Com<IWICBitmapScaler> scaler;check(factory->CreateBitmapScaler(scaler.put()));check(scaler->Initialize(frame.get(),out->width,out->height,WICBitmapInterpolationModeFant));
    Com<IWICFormatConverter> converter;check(factory->CreateFormatConverter(converter.put()));check(converter->Initialize(scaler.get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));

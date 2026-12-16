@@ -45,7 +45,10 @@ class FluidBackground {
  int64_t lastBucket=-1;
  float viewWidth=360,viewHeight=130;
  public:
- static constexpr unsigned width=192,height=72;
+ FluidBackground()=default;
+ explicit FluidBackground(const soft_light::Renderer&renderer):softLight(renderer){}
+ FluidBackground snapshot()const{return FluidBackground(softLight);}
+ static constexpr unsigned width=soft_light::outputWidth,height=soft_light::outputHeight;
  std::vector<uint8_t>pixels;
  uint64_t revision=0;
  std::string gpuError;
@@ -62,6 +65,7 @@ class FluidBackground {
  void releaseGpu(){
   softGpu.reset();softFailed=false;gpuError.clear();invalidate();
  }
+ bool gpuFailed()const{return softFailed;}
  bool gpuReady()const{return bool(softGpu);}
  void invalidate(){dirty=true;}
  void setSize(float w,float h){
@@ -70,8 +74,11 @@ class FluidBackground {
  }
  bool softLightCoverFading(double elapsed)const{return softLight.coverFading(elapsed);}
  void setCover(const std::vector<uint8_t>&p,unsigned w,unsigned h,double elapsed,bool immediate=false,int mode=0,double phase=0){
+  setPrepared(soft_light::Renderer::prepareCover(p,w,h),elapsed,immediate,mode,phase);
+ }
+ void setPrepared(const soft_light::Renderer::Prepared&prepared,double elapsed,bool immediate,int mode,double phase){
   const bool fade=mode!=0&&lastMode==mode;
-  softLight.setCover(p,w,h,elapsed,immediate&&!fade,phase,backgroundMotion(mode),mode==BreathingBackgroundMode);
+  softLight.setPrepared(prepared,elapsed,immediate&&!fade,phase,backgroundMotion(mode),mode==BreathingBackgroundMode);
   invalidate();
  }
  bool prepare(const BackgroundSettings&s,double elapsed,double position,ID2D1RenderTarget* target=nullptr){
@@ -91,11 +98,11 @@ class FluidBackground {
    if(target&&!softFailed){
     try{
      if(!softGpu)softGpu=std::make_unique<soft_light::Gpu>(target);
-     softGpu->draw(softLight.frame(viewWidth,viewHeight,elapsed,position,motion));
+     softGpu->draw(softLight.frame(viewWidth,viewHeight,elapsed,position,motion,s.animated));
      pixels.clear();
     }catch(const std::exception&e){softGpu.reset();softFailed=true;gpuError=e.what();}
    }
-   if(!softGpu)softLight.draw(width,height,viewWidth,viewHeight,elapsed,position,pixels,motion);
+   if(!softGpu)softLight.draw(width,height,viewWidth,viewHeight,elapsed,position,pixels,motion,s.animated);
   }
   dirty=false;lastMode=s.mode;lastFps=s.fps;lastBucket=bucket;lastSoftLightFade=fade;++revision;
   return true;

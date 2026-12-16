@@ -93,8 +93,9 @@ class Effect final:public ID2D1EffectImpl,public ID2D1DrawTransform {
  }
  HRESULT STDMETHODCALLTYPE Initialize(ID2D1EffectContext*ctx,ID2D1TransformGraph*graph)override{
   if(!ctx->IsShaderLoaded(shaderId)){
-   Com<ID3DBlob> code;
-   HRESULT hr=D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.put(),nullptr);
+   static Com<ID3DBlob> code; // Single render thread, bytecode is device-independent.
+   HRESULT hr=S_OK;
+   if(!code)hr=D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.put(),nullptr);
    if(FAILED(hr))return hr;
    hr=ctx->LoadPixelShader(shaderId,static_cast<BYTE*>(code->GetBufferPointer()),UINT32(code->GetBufferSize()));
    if(FAILED(hr))return hr;
@@ -111,7 +112,7 @@ class Effect final:public ID2D1EffectImpl,public ID2D1DrawTransform {
  UINT32 STDMETHODCALLTYPE GetInputCount()const override{return 0;}
  HRESULT STDMETHODCALLTYPE MapOutputRectToInputRects(const D2D1_RECT_L*,D2D1_RECT_L*,UINT32 n)const override{return n?E_INVALIDARG:S_OK;}
  HRESULT STDMETHODCALLTYPE MapInputRectsToOutputRect(const D2D1_RECT_L*,const D2D1_RECT_L*,UINT32 n,D2D1_RECT_L*out,D2D1_RECT_L*opaque)override{
-  *opaque=*out={0,0,192,72};return n?E_INVALIDARG:S_OK;
+  *opaque=*out={0,0,outputWidth,outputHeight};return n?E_INVALIDARG:S_OK;
  }
  HRESULT STDMETHODCALLTYPE MapInvalidRect(UINT32,D2D1_RECT_L,D2D1_RECT_L*)const override{return E_INVALIDARG;}
 };
@@ -133,7 +134,7 @@ class Gpu {
   D2D1_BITMAP_PROPERTIES1 props{};
   props.pixelFormat={DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED};
   props.dpiX=props.dpiY=96;props.bitmapOptions=D2D1_BITMAP_OPTIONS_TARGET;
-  ensure(dc->CreateBitmap({192,72},nullptr,0,&props,bitmap.put()),"CreateBitmap");
+  ensure(dc->CreateBitmap({outputWidth,outputHeight},nullptr,0,&props,bitmap.put()),"CreateBitmap");
   dc->SetTarget(bitmap.get());
   Com<ID2D1Factory> f;dc->GetFactory(f.put());
   ensure(f->QueryInterface(IID_PPV_ARGS(factory.put())),"f->QueryInterface");

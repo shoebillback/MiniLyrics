@@ -9,7 +9,7 @@ class WindowTarget {
  Com<IDXGISwapChain1> swap;
  Com<ID2D1DeviceContext> dc;
  Com<ID2D1HwndRenderTarget> classic;
- bool incompatible=false;
+ bool incompatible=false,fallbackOnce=false;
 
  void bindBuffer(){
   Com<IDXGISurface> surface;
@@ -58,15 +58,19 @@ class WindowTarget {
  ID2D1RenderTarget* operator->()const{return get();}
  explicit operator bool()const{return get()!=nullptr;}
  bool flip()const{return bool(swap);}
+ bool retryable()const{return classic&&!incompatible;}
  void reset(){
   if(dc)dc->SetTarget(nullptr);
   dc.reset();swap.reset();classic.reset();
  }
  bool create(ID2D1Factory* factory,HWND hwnd,D2D1_SIZE_U size,float dpi){
-  if(!incompatible){
+  if(!incompatible&&!fallbackOnce){
    try{createFlip(factory,hwnd,size,dpi);return true;}
-   catch(const std::exception&){reset();incompatible=true;}
+   catch(const GraphicsFailure&e){
+    reset();incompatible=e.code==E_NOINTERFACE||e.code==DXGI_ERROR_UNSUPPORTED;
+   }
   }
+  fallbackOnce=false;
   auto window=D2D1::HwndRenderTargetProperties(hwnd,size,D2D1_PRESENT_OPTIONS_IMMEDIATELY);
   auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE,
     D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN,D2D1_ALPHA_MODE_UNKNOWN),dpi,dpi);
@@ -89,7 +93,8 @@ class WindowTarget {
   if(FAILED(hr)||!swap)return hr;
   hr=swap->Present(0,0);
   if(SUCCEEDED(hr))return hr;
-  if(hr!=DXGI_ERROR_DEVICE_REMOVED&&hr!=DXGI_ERROR_DEVICE_RESET)incompatible=true;
+  incompatible=hr==DXGI_ERROR_UNSUPPORTED||hr==E_NOINTERFACE;
+  fallbackOnce=true;
   return D2DERR_RECREATE_TARGET;
  }
 };

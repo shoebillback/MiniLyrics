@@ -43,20 +43,23 @@ struct NativeTest {
   DestroyWindow(a.hwnd);
  }
  static void background(){
-  soft_light::Renderer renderer;
-  std::vector<uint8_t> pixels;
-  uint64_t hash=0;
-  std::array<double,7> samples{};
-  for(int pass=-1;pass<7;++pass){
-   double start=nowMs();
-   for(int j=0;j<300;++j){
-    renderer.draw(192,72,360+j%11,130+j%5,17*j,17*j,pixels);
-    if(pass<0)for(auto b:pixels)hash=hash*31+b;
+  for(int mode:{4,5,7})for(bool transition:{false,true}){
+   soft_light::Renderer renderer;
+   std::vector<uint8_t> pixels;
+   uint64_t hash=0;
+   std::array<double,7> samples{};
+   for(int pass=-1;pass<7;++pass){
+    double start=nowMs();
+    for(int j=0;j<300;++j){
+     if(transition&&j%40==0)renderer.setCover({},0,0,17*j,false,17*j,backgroundMotion(mode));
+     renderer.draw(FluidBackground::width,FluidBackground::height,360+j%11,130+j%5,17*j,17*j,pixels,backgroundMotion(mode));
+     if(pass<0)for(auto b:pixels)hash=hash*31+b;
+    }
+    if(pass>=0)samples[pass]=nowMs()-start;
    }
-   if(pass>=0)samples[pass]=nowMs()-start;
+   std::sort(samples.begin(),samples.end());
+   std::cout<<"mode="<<mode<<" transition="<<transition<<" softLight300FramesMedianMs="<<samples[3]<<" hash="<<hash<<"\n";
   }
-  std::sort(samples.begin(),samples.end());
-  std::cout<<"softLight300FramesMedianMs="<<samples[3]<<" hash="<<hash<<"\n";
  }
 };
 int main(){NativeTest::layouts();NativeTest::background();}
