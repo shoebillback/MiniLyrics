@@ -24,10 +24,11 @@ window.MiniLyricsSettingsView=()=>{
       return sum+weight*(channel<=.04045?channel/12.92:((channel+.055)/1.055)**2.4);
     },0);
     let observer=null,disposed=false;
+    const disconnectTheme=()=>{observer?.disconnect();observer=null;};
     const attachThemeObserver=()=>{
-      if(observer||typeof MutationObserver!=='function'||!el.isConnected)return;
+      if(observer||typeof MutationObserver!=='function')return;
       observer=new MutationObserver(()=>{
-        if(!el.isConnected){observer.disconnect();observer=null;return;}
+        if(!el.isConnected){disconnectTheme();return;}
         syncTheme();
       });
       for(const node of [document.documentElement,document.body]){
@@ -37,7 +38,7 @@ window.MiniLyricsSettingsView=()=>{
     const syncTheme=(attempt=0)=>{
       if(disposed)return;
       if(!el.isConnected){
-        if(observer){observer.disconnect();observer=null;}
+        disconnectTheme();
         if(attempt<8)window.requestAnimationFrame?.(()=>syncTheme(attempt+1));
         return;
       }
@@ -258,8 +259,7 @@ window.MiniLyricsSettingsView=()=>{
     };
     function dispose(){
       disposed=true;
-      observer?.disconnect();
-      observer=null;
+      disconnectTheme();
     }
     return {el,create,button,makeSelect,makeSegmented,makeSwitch,makeNumber,addRow,dispose};
 };

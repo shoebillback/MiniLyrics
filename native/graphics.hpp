@@ -44,7 +44,34 @@ struct Graphics {
  std::unordered_map<uint64_t,RowTexture> rowTextures;uint64_t textTick=0,rowTextureBuilds=0,glowTextureBuilds=0;
  size_t totalRowTextureBytes=0,maxAtlasBytes=4u*1024u*1024u,maxRowTextureBytes=32u*1024u*1024u;
  void clearRowTextures(){rowTextures.clear();totalRowTextureBytes=0;}
+ Com<ID2D1LinearGradientBrush> breathing;
+ soft_light::Color breathA{},breathB{};
+ void drawBreathing(const D2D1_ROUNDED_RECT&card,const FluidBackground::Gradient&g,float w,float h){
+  auto same=[](soft_light::Color a,soft_light::Color b){return a.r==b.r&&a.g==b.g&&a.b==b.b;};
+  if(!breathing||!same(g.a,breathA)||!same(g.b,breathB)){
+   // Limit linear luminance for white text. Only a palette change needs new stops.
+   auto stop=[](soft_light::Color color,float gain){
+    using namespace soft_light;
+    Color c=linearColor(color);
+    float k=gain*std::min(1.f,.15f/std::max(.001f,luminance(c)));
+    return D2D1::ColorF(encodedByte(c.r*k)/255,encodedByte(c.g*k)/255,encodedByte(c.b*k)/255);
+   };
+   D2D1_GRADIENT_STOP stops[]={{0,stop(g.a,.40f)},{.23f,stop(g.a,1.f)},
+                               {.77f,stop(g.b,1.f)},{1,stop(g.b,.40f)}};
+   Com<ID2D1GradientStopCollection> collection;
+   check(target->CreateGradientStopCollection(stops,4,collection.put()));
+   check(target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+    D2D1::Point2F(0,0),D2D1::Point2F(w,0)),collection.get(),breathing.put()));
+   breathA=g.a;breathB=g.b;
+  }
+  // Move through the two dimmer ends independently without rebuilding the brush.
+  const float dy=g.tilt*h;
+  breathing->SetStartPoint(D2D1::Point2F(-g.left*w,.5f*(h-dy)));
+  breathing->SetEndPoint(D2D1::Point2F((1+g.right)*w,.5f*(h+dy)));
+  target->FillRoundedRectangle(card,breathing.get());
+ }
  void clearBackground(){
+  breathing.reset();
   backgroundBrush.reset();background.reset();sharedBackground=false;backgroundRevision=0;
  }
  void bindBackground(FluidBackground& source){

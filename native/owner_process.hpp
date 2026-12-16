@@ -66,7 +66,6 @@ class OwnerProcess {
  }
  bool exited()const{return owner&&WaitForSingleObject(owner,0)==WAIT_OBJECT_0;}
  bool monitored()const{return owner!=nullptr;}
- DWORD pid()const{return owner?GetProcessId(owner):0;}
  bool focusMainWindow(HWND excludeWindow=nullptr)const{
   if(!owner)return false;
   const DWORD targetPid=GetProcessId(owner);
@@ -84,7 +83,7 @@ class OwnerProcess {
    const LONG_PTR exStyle=GetWindowLongPtrW(candidate,GWL_EXSTYLE);
    const bool unowned=GetWindow(candidate,GW_OWNER)==nullptr;
    const bool tool=(exStyle&WS_EX_TOOLWINDOW)!=0;
-   const bool caption=(style&WS_CAPTION)==WS_CAPTION||(style&WS_OVERLAPPEDWINDOW)==WS_OVERLAPPEDWINDOW;
+   const bool caption=(style&WS_CAPTION)==WS_CAPTION;
    if(!orpheus&&(!unowned||tool||!caption))return TRUE;
    int score=(orpheus?100:0)+(unowned&&!tool?20:0)+(caption?10:0)+(IsWindowVisible(candidate)?5:0);
    if(score>s->bestScore){s->bestScore=score;s->best=candidate;}

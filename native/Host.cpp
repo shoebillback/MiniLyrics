@@ -25,18 +25,12 @@
 #include "lyric_motion.hpp"
 #include "line_motion.hpp"
 #include "window_mode.hpp"
+#include <d3d11.h>
 #include "background.hpp"
 #include "interlude.hpp"
 #include "modal_frames.hpp"
 #include "owner_process.hpp"
 
-template<class T> class Com {
- T* p=nullptr;
- public:Com()=default;~Com(){reset();}Com(const Com&)=delete;Com&operator=(const Com&)=delete;
- Com(Com&&o)noexcept:p(o.p){o.p=nullptr;}Com&operator=(Com&&o)noexcept{if(this!=&o){reset();p=o.p;o.p=nullptr;}return *this;}
- T* get()const{return p;}T*operator->()const{return p;}explicit operator bool()const{return p!=nullptr;}
- T**put(){reset();return &p;}void reset(){if(p){p->Release();p=nullptr;}}
-};
 static constexpr double MinWindowHeight=130;
 static constexpr float CurrentFontSize=21,ContextFontSize=16,TranslationFontSize=16,GroupGap=7,TranslationGap=6.3f;
 static double nowMs(){static auto origin=std::chrono::steady_clock::now();return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-origin).count();}
@@ -98,7 +92,6 @@ class App : private PlaybackState, private FrameScheduler {
  double motionNow()const{return motion.now(animationWall());}
  double indicatorNow()const{return indicatorMotion.now(animationWall());}
  void stopBrowsing(bool animateReturn=false){browseIndex=-1;wheelRemainder=0;browseUntil=0;returnFromBrowse=true;manualTransition=manualLayoutPending=animateReturn;KillTimer(hwnd,4);layoutDirty=true;}
- void finishTransition(){for(auto&item:groups){auto&g=item.second;g.y.snap(g.y.to);g.zoom.snap(g.zoom.to);g.mainAlpha.snap(g.mainAlpha.to);g.subAlpha.snap(g.subAlpha.to);}transitionActive=false;manualTransition=false;manualLayoutPending=false;}
  float scale()const{return dpi/96.f;}
  float lyricAnchor()const{return height/2+4-(mainRowHeight*(1+contextFontSize/currentFontSize)+11)/2;}
  enum class LyricView {Waiting,StaticPreview,Prelude,Rows};
@@ -142,15 +135,27 @@ class App : private PlaybackState, private FrameScheduler {
   lastIndicatorTime=time;
  }
  double interludeDuration(const Line&line,int id)const{if(line.duration>0)return line.duration;if(id>=0&&id+1<int(lines.size()))return std::max(0.,lines[id+1].time-line.time);return std::max(0.,duration-line.time);}
+ static constexpr double StaggerLeadMs=200.;
+ int focusRow(double time,int actual)const{
+  if(actual<0)return std::max(0,preludePreview);
+  return playing&&valid&&stagger?rowAt(time+StaggerLeadMs):actual;
+ }
  int rowAt(double time)const {int lo=0,hi=int(lines.size())-1,result=-1;while(lo<=hi){int mid=(lo+hi)/2;if(lines[mid].time<=time){result=mid;lo=mid+1;}else hi=mid-1;}return result;}
  Layout layout(const std::wstring&text,IDWriteTextFormat*format,float maxWidth=50000){Layout l;if(text.empty())return l;check(textFactory->CreateTextLayout(text.c_str(),UINT32(text.size()),format,maxWidth,64,l.value.put()));DWRITE_TEXT_METRICS metrics{};check(l.value->GetMetrics(&metrics));l.width=metrics.widthIncludingTrailingWhitespace;l.height=metrics.height;return l;}
  void makeFormat(Com<IDWriteTextFormat>&format,float size,DWRITE_FONT_WEIGHT weight){check(textFactory->CreateTextFormat(L"Segoe UI",nullptr,weight,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"zh-cn",format.put()));format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);}
+ static float fontSizeFor(double value){return float(std::round(clamp(value,14,36)));}
+ static float subtitleSizeFor(float size){return ::TranslationFontSize*size/::CurrentFontSize;}
+ void applyFontSizes(float size){
+  currentFontSize=size;
+  contextFontSize=::ContextFontSize*size/::CurrentFontSize;
+  translationFontSize=subtitleSizeFor(size);
+ }
  void setLyricFontSize(double value){
-  float size=float(std::round(clamp(value,14,36)));if(size==currentFontSize)return;
+  const float size=fontSizeFor(value);if(size==currentFontSize)return;
   Com<IDWriteTextFormat> nextMain,nextSecondary;
-  makeFormat(nextMain,size,DWRITE_FONT_WEIGHT_SEMI_BOLD);makeFormat(nextSecondary,::TranslationFontSize*size/::CurrentFontSize,DWRITE_FONT_WEIGHT_NORMAL);
+  makeFormat(nextMain,size,DWRITE_FONT_WEIGHT_SEMI_BOLD);makeFormat(nextSecondary,subtitleSizeFor(size),DWRITE_FONT_WEIGHT_NORMAL);
   mainFormat=std::move(nextMain);secondaryFormat=std::move(nextSecondary);
-  currentFontSize=size;contextFontSize=::ContextFontSize*size/::CurrentFontSize;translationFontSize=::TranslationFontSize*size/::CurrentFontSize;
+  applyFontSizes(size);
   mainRowHeight=layout(L"Ag",mainFormat.get()).height;secondaryRowHeight=0;
   flight=LyricFlight();groups.clear();focusIndex=-999;transitionActive=false;layoutDirty=true;snapRow=true;
   resetLayoutCache();graphics.clearRowTextures();
@@ -215,7 +220,7 @@ class App : private PlaybackState, private FrameScheduler {
   }
   layoutDirty=true;return true;
  }
- void discardTarget(){fluid.detachTarget();graphics.clear();target.reset();}
+ void discardTarget(){fluid.releaseGpu();graphics.clear();target.reset();}
  void ensureTarget(){
   RECT rect{};GetClientRect(hwnd,&rect);auto size=D2D1::SizeU(std::max(1L,rect.right),std::max(1L,rect.bottom));
   // Resize discards the back buffer. Pair it with a full draw in the same paint.
@@ -350,8 +355,9 @@ class App : private PlaybackState, private FrameScheduler {
   if(data->epoch!=coverEpoch||closing)return;
   if(data->status==CoverStatus::TransientError)coverUrl.clear();
   cover=std::move(*data);
-  fluid.setCover(cover.pixels,cover.width,cover.height,backgroundClock.time(animationWall()),
-                 !backgroundPlaying(),background.mode==SoftLightBackgroundMode);
+  const double coverWall=animationWall();
+  fluid.setCover(cover.pixels,cover.width,cover.height,backgroundClock.time(coverWall),
+                 !backgroundPlaying(),background.mode,backgroundClock.position(coverWall));
   coverSince=cover.pixels.empty()?-1000:nowMs();if(!cover.pixels.empty()){uint64_t r=0,g=0,b=0;for(size_t i=0;i<cover.pixels.size();i+=4){b+=cover.pixels[i];g+=cover.pixels[i+1];r+=cover.pixels[i+2];}float count=float(cover.pixels.size()/4);bgA=D2D1::ColorF((r/count*.3f+15)/255,(g/count*.3f+15)/255,(b/count*.3f+22)/255);bgB=D2D1::ColorF(std::min(100/255.f,bgA.r+24/255.f),std::min(100/255.f,bgA.g+17/255.f),std::min(120/255.f,bgA.b+30/255.f));}if(graphics.target){try{graphics.updateCover(cover,coverDisplayPixels());graphics.updateGradient(bgA,bgB,width,height);}catch(...){graphics.clear();}}update();
  }
  void freezeConnection();
@@ -404,11 +410,17 @@ class App : private PlaybackState, private FrameScheduler {
  static LRESULT CALLBACK procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp){App*app=reinterpret_cast<App*>(GetWindowLongPtrW(window,GWLP_USERDATA));if(msg==WM_NCCREATE){app=static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);app->hwnd=window;SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(app));}if(app){try{return app->message(msg,wp,lp);}catch(...){app->error="window-message-failed";}}return DefWindowProcW(window,msg,wp,lp);}
  public:
  ~App(){stopCoverWorker();}
- App(){settingsPath=env(L"MINILYRICS_SETTINGS");if(settingsPath.empty())settingsPath=env(L"LOCALAPPDATA")+L"\\MiniLyrics\\settings.json";
+ App():settingsPath(env(L"MINILYRICS_SETTINGS")){if(settingsPath.empty())settingsPath=env(L"LOCALAPPDATA")+L"\\MiniLyrics\\settings.json";
    try{std::ifstream f(std::filesystem::path(settingsPath),std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(f)),{});if(bytes.size()>65536)throw std::runtime_error("settings size");auto settings=JsonParser(bytes).parse();savedX=settings["X"].n(80);savedY=settings["Y"].n(80);positionInPixels=settings["PositionInPixels"].b();savedWidth=clamp(settings["Width"].n(360),360,900);savedHeight=clamp(settings["Height"].n(130),MinWindowHeight,240);top=settings["Top"].b(true);translation=settings["Translation"].b(true);fps=settings["Fps"].n(60)==60?60:30;
     readBackground(settings["Background"]);
-    if(settings["BackgroundRenderer"].s()!=SoftLightBackgroundRevision){background.mode=SoftLightBackgroundMode;background.animated=true;}
-    currentFontSize=float(std::round(clamp(settings["FontSize"].n(::CurrentFontSize),14,36)));contextFontSize=::ContextFontSize*currentFontSize/::CurrentFontSize;translationFontSize=::TranslationFontSize*currentFontSize/::CurrentFontSize;}catch(...){}
+    const double oldMode=settings["Background"]["mode"].n();
+    const auto revision=settings["BackgroundRenderer"].s();
+    if(revision=="soft-light-v1"){
+     if(fluidMode(background.mode))background.mode=AutoFlowBackgroundMode;
+    }else if(revision!=SoftLightBackgroundRevision&&!(oldMode>=1&&oldMode<=3)){
+     background.mode=AutoFlowBackgroundMode;background.animated=true;
+    }
+    applyFontSizes(fontSizeFor(settings["FontSize"].n(::CurrentFontSize)));}catch(...){}
  }
  int run(HINSTANCE instance,int port,const std::string&token,const std::wstring&captureFile,bool demoMode){
   capturePath=captureFile;demo=demoMode;if(!demo)ownerProcess.capture();check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory.put()));check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(textFactory.put())));check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(imaging.put())));

@@ -20,8 +20,8 @@ inline void App::receive(const Json&m){
 
 inline void App::applySnapshot(const Json& snapshot){
   const auto& items=snapshot["items"].array;
-  if(items.empty()||items.size()>8)return;
   static const std::array<std::string,8> order={"track","like","lyrics","clock","font","style","background","window"};
+  if(items.empty()||items.size()>order.size())return;
   auto it=order.begin();
   std::string snapshotSong=songId;
   for(const auto& item:items){
@@ -41,8 +41,11 @@ inline void App::applySnapshot(const Json& snapshot){
 
 inline void App::applyMessage(const Json&m){
   const auto type=m["type"].s();
-  if(type=="hello"){cancelSeek();connectionStale=false;if(error=="disconnected")error.clear();update();}
-  else if(type=="ping"){if(connectionStale||error=="disconnected"){connectionStale=false;if(error=="disconnected")error.clear();update();}}
+  if(type=="hello"||type=="ping"){
+   if(type=="hello")cancelSeek();
+   else if(!connectionStale&&error!="disconnected")return;
+   connectionStale=false;if(error=="disconnected")error.clear();update();
+  }
   else if(type=="track"){
    auto id=m["id"].s();
    const auto nextTitle=widen(m["title"].s()),nextArtist=widen(m["artist"].s());
@@ -94,30 +97,33 @@ inline void App::applyMessage(const Json&m){
    report("lyrics-ack");
   }else if(type=="clock"){
    if(!acceptsClock(m,songId))return;
-   const auto seekState=m["seekState"].s();
+   const auto& seekState=m["seekState"].text;
+   const bool nextPlaying=m["playing"].b(),nextValid=m["valid"].b();
+   const double nextOffset=m["offset"].n(),nextDuration=m["duration"].n();
+   const double incoming=std::max(0.,m["position"].n()),drift=std::abs(current()-incoming);
+   const bool changed=drift>1500;
    const bool stateChange=sync.batching||connectionStale||!seekState.empty()||!error.empty()||
-      playing!=m["playing"].b()||valid!=m["valid"].b()||offset!=m["offset"].n()||
-      (m["duration"].n()>0&&m["duration"].n()!=duration);
-   const double drift=std::abs(current()-m["position"].n());
+      playing!=nextPlaying||valid!=nextValid||offset!=nextOffset||(nextDuration>0&&nextDuration!=duration);
    const bool steady=!stateChange&&!layoutDirty&&!snapRow&&flight.rows.empty()&&!manualTransition;
-   // Let active animation timers paint small corrections. For settled lines
-   // adjust the next deadline only when neither focus nor row would change.
-   const bool following=steady&&playing&&valid&&browseIndex<0&&index>=0&&index<int(lines.size());
-   const double nextTime=m["position"].n()+offset;
-   const bool sameRow=following&&rowAt(nextTime)==index&&rowAt(nextTime+(stagger?200:0))==focusIndex;
-   if(seekState=="confirmed"||seekState=="failed")cancelSeek();
-   double incoming=std::max(0.,m["position"].n());bool changed=std::abs(incoming-current())>1500;
-   bool animate=!untimed&&valid&&m["valid"].b()&&seekState!="failed"&&seekState!="pending"&&(changed||seekState=="confirmed");
-   connectionStale=false;if(error=="disconnected")error.clear();
-   playing=m["playing"].b();offset=m["offset"].n();if(m["duration"].n()>0)duration=m["duration"].n();
-   bool becomeValid=!valid&&m["valid"].b();
-   // Retain the displayed geometry before accepting the new playback anchor.
-   if(animate)seekTo(incoming);else{if((becomeValid||(valid&&changed))&&flight.rows.empty())snapRow=true;position=incoming;anchor=nowMs();}
-   valid=m["valid"].b();
    const bool duplicate=steady&&drift<.01;
-   const bool nextFrameSoon=sameRow&&drift<20&&frameRunning&&framePeriod<=100;
+   // Only small corrections can reuse a pending frame or adjust a deadline.
+   const bool following=steady&&!duplicate&&drift<20&&playing&&valid&&browseIndex<0&&index>=0&&index<int(lines.size());
+   const double nextTime=incoming+offset;
+   const bool sameRow=following&&rowAt(nextTime)==index&&focusRow(nextTime,index)==focusIndex;
+   if(seekState=="confirmed"||seekState=="failed")cancelSeek();
+   const bool animate=!untimed&&valid&&nextValid&&seekState!="failed"&&seekState!="pending"&&(changed||seekState=="confirmed");
+   connectionStale=false;if(error=="disconnected")error.clear();
+   playing=nextPlaying;offset=nextOffset;if(nextDuration>0)duration=nextDuration;
+   // Retain the displayed geometry before accepting the new playback anchor.
+   if(animate)seekTo(incoming);
+   else{
+    if(((!valid&&nextValid)||(valid&&changed))&&flight.rows.empty())snapRow=true;
+    position=incoming;anchor=nowMs();
+   }
+   valid=nextValid;
+   const bool nextFrameSoon=sameRow&&frameRunning&&framePeriod<=100;
    if(!duplicate&&!nextFrameSoon){
-    if(sameRow&&drift<20&&!hover&&lines[index].words.empty()&&!isInterlude(lines[index])&&
+    if(sameRow&&!hover&&lines[index].words.empty()&&!isInterlude(lines[index])&&
        (!frameRunning||framePeriod>200))invalidate(Deadline);
     else update();
    }
@@ -133,11 +139,9 @@ inline void App::applyMessage(const Json&m){
    if(m["curve"].kind==Json::Number){const double v=m["curve"].n();if(std::isfinite(v)&&std::floor(v)==v&&v>=0&&v<=LineCurveSpring)curve=int(v);}
    const bool wave=m["stagger"].kind==Json::Bool?m["stagger"].b():stagger;
    int highlight=wordMode;
-   if(m["wordMode"].kind==Json::Number){const double v=m["wordMode"].n();if(std::isfinite(v)&&std::floor(v)==v&&(v==0||v==1))highlight=int(v);}
-   const bool curveChanged=curve!=lineCurve,staggerChanged=wave!=stagger,wordModeChanged=highlight!=wordMode;
-   if(curveChanged)lineCurve=curve;
-   if(staggerChanged)stagger=wave;
-   if(wordModeChanged)wordMode=highlight;
+   if(m["wordMode"].kind==Json::Number){const double v=m["wordMode"].n();if(v==0||v==1)highlight=int(v);}
+   const bool staggerChanged=wave!=stagger,wordModeChanged=highlight!=wordMode;
+   lineCurve=curve;stagger=wave;wordMode=highlight;
    if(staggerChanged){if(!manualTransition)update();}
    else if(wordModeChanged)invalidate(Controls);
   }

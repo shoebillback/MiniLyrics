@@ -2,6 +2,10 @@
 #pragma once
 struct Word {std::wstring text;double time=0,duration=1;bool longNote=false,lineTail=false,emphasize=false;bool operator==(const Word&o)const{return text==o.text&&time==o.time&&duration==o.duration&&longNote==o.longNote&&lineTail==o.lineTail&&emphasize==o.emphasize;}};
 struct Line {std::wstring text,translation;double time=0,duration=0;std::vector<Word> words;bool isInterlude=false;bool operator==(const Line&o)const{return text==o.text&&translation==o.translation&&time==o.time&&duration==o.duration&&words==o.words&&isInterlude==o.isInterlude;}};
+struct HorizontalScroll {
+ double begin,duration;
+ explicit HorizontalScroll(const Line&line):begin(line.time+900),duration(std::max(1200.,(line.duration>0?line.duration:4000)-1600)){}
+};
 struct Layout {Com<IDWriteTextLayout> value;float width=0,height=0;};
 struct Glyph {
  Layout layout;double time=0,duration=1;float x=0,baselineOffset=0,inkLeft=0,inkRight=0,maxEmphasisScale=1.075f;

@@ -202,7 +202,12 @@ inline void App::applyFlight(double now){
 inline void App::seekTo(double target){
   target=std::max(0.,duration>0?std::min(duration,target):target);bool canFly=renderVisible&&!untimed&&valid&&!lines.empty()&&focusIndex>=0&&!groups.empty();
   for(auto&item:groups){item.second.resetWords.clear();item.second.resetGlows.clear();}
-  if(canFly){int actual=rowAt(target+offset),desired=std::max(0,rowAt(target+offset+(playing&&stagger?200:0)));beginFlight(desired,actual);}else flight=LyricFlight();
+  if(canFly){
+   const double time=target+offset;
+   const int actual=rowAt(time);
+   const int desired=playing&&stagger?rowAt(time+StaggerLeadMs):actual;
+   beginFlight(std::max(0,desired),actual);
+  }else flight=LyricFlight();
   if(browseIndex>=0&&!untimed)stopBrowsing();returnFromBrowse=false;error.clear();snapRow=!canFly;position=target;anchor=nowMs();valid=true;layoutDirty=true;
  }
 

@@ -11,21 +11,26 @@ window.MiniLyricsLoader=options=>{
     lyricCache.set(key,result);
     if(lyricCache.size>LYRIC_CACHE_LIMIT)lyricCache.delete(lyricCache.keys().next().value);
   }
+  function publishResult(key,result,source){
+    lyricState.error='';lyricState.transport=source;
+    cacheLyrics(key,result);publishLyrics(result);
+  }
   function createLyricTask(id,userId,key,transport){
     const task={
       timer:null,controller:null,checkedClient:false,
       active:()=>lyricTask===task,
       setTimer(fn,ms){clearTimeout(task.timer);task.timer=setTimeout(fn,ms);},
+      clearAttempt(){
+        clearTimeout(task.timer);task.timer=null;task.controller=null;
+      },
       cancel(){
-        clearTimeout(task.timer);task.timer=null;
-        const ctrl=task.controller;task.controller=null;
-        ctrl?.abort();
+        const ctrl=task.controller;
+        task.clearAttempt();ctrl?.abort();
       },
       commit(result,source){
-        clearTimeout(task.timer);task.timer=null;task.controller=null;
-        if(lyricTask===task)lyricTask=null;
-        lyricState.error='';lyricState.transport=source;
-        cacheLyrics(key,result);publishLyrics(result);
+        if(!task.active())return;
+        lyricTask=null;
+        publishResult(key,result,source);
       },
       tryClientCache(onMiss){
         let lookup;
@@ -37,7 +42,7 @@ window.MiniLyricsLoader=options=>{
         let finished=false;
         function finish(payload){
           if(finished||!task.active())return;
-          finished=true;clearTimeout(task.timer);task.timer=null;
+          finished=true;task.clearAttempt();
           let result;
           if(payload)try{result=lyrics.parseLyrics(payload);}catch{}
           if(result&&result.mode!=='empty'){task.commit(result,'client-cache');return;}
@@ -52,7 +57,7 @@ window.MiniLyricsLoader=options=>{
         const current=()=>task.active()&&task.controller===controller;
         const onFail=(error,timedOut=false)=>{
           if(!current())return;
-          clearTimeout(task.timer);task.timer=null;task.controller=null;
+          task.clearAttempt();
           if(timedOut)controller.abort();
           lyricState.error=String(error?.message??error);
           task.tryClientCache(()=>{
@@ -72,8 +77,8 @@ window.MiniLyricsLoader=options=>{
         task.setTimer(()=>onFail(new Error('歌词请求超时（8 秒）'),true),LYRIC_TIMEOUT_MS);
         lyrics.fetchLyrics(id,{signal:controller.signal,userId}).then(result=>{
           if(!current())return;
-          clearTimeout(task.timer);task.timer=null;task.controller=null;
-          if(result.mode==='empty')task.tryClientCache(()=>{if(task.active())task.commit(result,transport);});
+          task.clearAttempt();
+          if(result.mode==='empty')task.tryClientCache(()=>task.commit(result,transport));
           else task.commit(result,transport);
         },onFail);
       }
@@ -87,7 +92,7 @@ window.MiniLyricsLoader=options=>{
     const key=userId?'cloud:'+userId+':'+id:id;
     const transport=userId?'cloud':'direct';
     const cached=lyricCache.get(key);
-    if(cached){cacheLyrics(key,cached);lyricState.error='';lyricState.transport='memory';publishLyrics(cached);return;}
+    if(cached)return publishResult(key,cached,'memory');
     if(clearHost&&lyricState.mode!=='loading')publishLyrics({mode:'loading',lines:[]});
     else{lyricState.mode='loading';refreshStatus();}
     const task=createLyricTask(id,userId,key,transport);

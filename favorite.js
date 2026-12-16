@@ -7,10 +7,11 @@ window.MiniLyricsFavorite=options=>{
   function findFavoriteButton(){
     try{return document.querySelector?.(FAVORITE_BUTTON_SELECTOR)??null;}catch{return null;}
   }
+  const enabled=btn=>btn&&!btn.disabled&&btn.getAttribute?.('aria-disabled')!=='true';
   function readLikeState(observed){
     if(!songId())return {available:false,liked:false,button:null};
     const btn=observed?.isConnected&&observed===likeTarget?observed:findFavoriteButton();
-    if(!btn||btn.disabled||btn.getAttribute?.('aria-disabled')==='true')return {available:false,liked:false,button:null};
+    if(!enabled(btn))return {available:false,liked:false,button:null};
     const icon=btn.querySelector?.('[role="img"], svg');
     const labels=[btn.getAttribute?.('aria-label'),icon?.getAttribute?.('aria-label'),icon?.getAttribute?.('title'),icon?.querySelector?.('title')?.textContent].filter(Boolean).join(' ');
     const liked=btn.getAttribute?.('aria-pressed')==='true'||!!btn.classList?.contains?.('loved')||/取消(?:喜欢|收藏)|已(?:喜欢|收藏)|liked|unlike/i.test(labels);
@@ -28,14 +29,14 @@ window.MiniLyricsFavorite=options=>{
     likeState={songId:'',available:false,liked:false};
   }
   function watchLikeButton(btn){
-    if(!connected()||!btn||btn===likeTarget||typeof MutationObserver!=='function')return;
+    if(btn===likeTarget||typeof MutationObserver!=='function')return;
     // Observe the favorite button element only when present so unrelated DOM observers stay untouched.
     disconnectLikeObserver();
     let scheduled=false;
     likeObserver=new MutationObserver(()=>{
       if(scheduled||!connected())return;
       scheduled=true;
-      Promise.resolve().then(()=>{scheduled=false;if(connected()&&btn===likeTarget)sendLike(false,btn);});
+      Promise.resolve().then(()=>{scheduled=false;if(btn===likeTarget)sendLike(false,btn);});
     });
     try{
       likeObserver.observe(btn,{attributes:true,subtree:true,attributeFilter:['class','aria-pressed','aria-label','aria-disabled','disabled','title']});
@@ -49,11 +50,11 @@ window.MiniLyricsFavorite=options=>{
     else disconnectLikeObserver();
     if(!force&&likeState.songId===songId()&&likeState.available===next.available&&likeState.liked===next.liked)return;
     likeState={songId:songId(),available:next.available,liked:next.liked};
-    send({type:'like',songId:songId(),liked:next.liked,available:next.available});
+    send({type:'like',...likeState});
   }
   function toggle(){
     const btn=findFavoriteButton();
-    if(btn&&!btn.disabled&&btn.getAttribute?.('aria-disabled')!=='true'){
+    if(enabled(btn)){
       btn.click?.();
       clearLikeTimers();
       likeSyncTimers.push(setTimeout(()=>sendLike(),120),setTimeout(()=>sendLike(),500));

@@ -190,16 +190,17 @@
         continue;
       }
       // Consecutive timestamps in one silence share a single animation.
-      let end=first.time+(first.duration||0);
       const start=i;
+      let end=first.time+(first.duration||0);
       while(i+1<lines.length&&!lines[i+1].text){
         const next=lines[++i];
         end=Math.max(end,next.time+(next.duration||0));
       }
-      let duration=first.duration||0;
-      if(lines[i+1]&&(i!==start||!duration))duration=lines[i+1].time-first.time;
-      // An open final blank runs until the end of the track.
-      if(!lines[i+1])duration=lines[i].duration?end-first.time:0;
+      const following=lines[i+1];
+      // Keep a single explicit pause. An open final gap lasts until track end.
+      const duration=following
+        ?(i===start&&first.duration ? first.duration : following.time-first.time)
+        :(lines[i].duration ? end-first.time : 0);
       result.push({time:first.time,duration,text:'',isInterlude:true});
     }
     return result;
@@ -211,7 +212,7 @@
     for(let i=0;i<lines.length;i++){
       const line=lines[i],next=lines[i+1];
       withInterludes.push(line);
-      if(!slots||!line.words?.length||!line.text.trim()||!(line.duration>0)||!next?.text.trim())continue;
+      if(!slots||!line.words?.length||!line.text||!(line.duration>0)||!next?.text)continue;
       let start=line.time+line.duration;
       for(const word of line.words){
         if(!word.text.trim())continue;
@@ -253,6 +254,11 @@
       for(const field of hasWords?['ytlrc','ttlrc','tlyric']:['tlyric','ytlrc','ttlrc']){
         const text=raw(field);if(!text)continue;
         if(addTranslations(textLines,parseLyricText(text,true).lines))break;
+      }
+      // rowAt selects the last cue at a timestamp. A blank must never mask text.
+      if(textLines.length!==lines.length){
+        const sungTimes=new Set(textLines.map(line=>line.time));
+        lines=lines.filter(line=>line.text||!sungTimes.has(line.time));
       }
       if(hasWords)lines=addInterludes(lines);
       lines=finalizeTimedLines(lines);

@@ -21,7 +21,7 @@ inline void App::schedule(){
    if(index>=-1&&index+1<int(lines.size())){
     const double until=lines[index+1].time-time;
     const bool lookAhead=browseIndex<0&&stagger&&focusIndex<=index;
-    next=std::min(next,std::max(1.,until-(lookAhead?200.:0.)));
+    next=std::min(next,std::max(1.,until-(lookAhead?StaggerLeadMs:0.)));
    }
    const double now=motionNow();
    for(const auto&item:groups){
@@ -38,9 +38,9 @@ inline void App::schedule(){
     const bool scrollMain=g.content->glyphs.empty()&&rowWidth(g)*zoom>available;
     const bool scrollSub=g.translated&&g.content->subtitle.width*zoom>available;
     if(scrollMain||scrollSub){
-     const double begin=line.time+900,end=begin+std::max(1200.,(line.duration>0?line.duration:4000)-1600);
-     if(time<begin)next=std::min(next,begin-time);
-     else if(time<end)active=true;
+     const HorizontalScroll scroll(line);
+     if(time<scroll.begin)next=std::min(next,scroll.begin-time);
+     else if(time<scroll.begin+scroll.duration)active=true;
     }
    }
   }
@@ -76,7 +76,9 @@ inline void App::updateScene(){
   // Browse animation can run while paused; the playback and background clocks stay separate.
   if(browseIndex>=0&&(lines.empty()||(!untimed&&animationWall()>=browseUntil))){
    bool animateReturn=renderVisible&&valid&&!untimed&&!lines.empty();
-   if(animateReturn){int actual=rowAt(current()+offset),desired=std::max(0,actual<0?preludePreview:rowAt(current()+offset+(playing&&stagger?200:0)));
+   if(animateReturn){
+    const double time=current()+offset;
+    const int actual=rowAt(time),desired=focusRow(time,actual);
     if(layoutDistance(desired,focusIndex,4)>3){beginFlight(desired,actual);flight.stagger=false;animateReturn=false;}
    }
    stopBrowsing(animateReturn);
@@ -90,7 +92,7 @@ inline void App::updateScene(){
   double time=current()+offset;int next=staticPreview()?-1:rowAt(time);bool actualChanged=next!=index;if(next<index&&flight.rows.empty())snapRow=true;index=next;
   if(!flight.rows.empty()){
    if(flight.rows.size()!=lines.size())flight=LyricFlight();
-   else{int desired=std::max(0,index<0?preludePreview:rowAt(time+(playing&&valid&&stagger?200:0)));if(desired!=flight.focus||flight.playbackIndex!=index)beginFlight(desired,index);if(actualChanged)roles(false);applyFlight(animationWall());snapRow=false;returnFromBrowse=false;transitionActive=false;
+   else{const int desired=focusRow(time,index);if(desired!=flight.focus||flight.playbackIndex!=index)beginFlight(desired,index);if(actualChanged)roles(false);applyFlight(animationWall());snapRow=false;returnFromBrowse=false;transitionActive=false;
     if(flight.running(animationWall())){updateIndicators();InvalidateRect(hwnd,nullptr,FALSE);schedule();return;}flight=LyricFlight();layoutDirty=true;
    }
   }
@@ -102,8 +104,7 @@ inline void App::updateScene(){
   else if(staticPreview())desired=untimed&&focusIndex>=0?focusIndex:std::max(0,preludePreview);
   else if(lyricView()==LyricView::Prelude)desired=std::max(0,preludePreview);
   else if(snapRow||focusIndex<0||groups.empty()||(!playing&&actualChanged))desired=std::max(0,index);
-  else if(returnFromBrowse)desired=std::max(0,playing&&valid?rowAt(time+(stagger?200:0)):index);
-  else if(playing&&valid)desired=std::max(0,rowAt(time+(stagger?200:0)));
+  else if(returnFromBrowse||(playing&&valid))desired=index<0?0:focusRow(time,index);
   bool animate=((playing&&valid&&!untimed)||manualLayoutPending)&&!snapRow&&focusIndex>=0&&layoutDistance(desired,focusIndex,4)<=3;
   if(snapRow)layoutDirty=true;
   const bool allowRelease=!snapRow&&(playing||browseIndex>=0);
@@ -121,10 +122,14 @@ inline void App::updateScene(){
    const float curY=g.y.value(now),curZ=g.zoom.value(now);
    bool crosses=std::min({g.y.from,g.y.to,curY})<=viewportBottom&&std::max({g.y.from,g.y.to,curY})+g.renderedHeight(std::max({g.zoom.from,g.zoom.to,curZ}))>=viewportTop;
    bool contentAnimating=hasContent&&(g.mainAlpha.active(now)||g.subAlpha.active(now)||(!g.active&&!g.resetWords.empty()&&now-g.resetAt<200));
-   transitionActive=transitionActive||(g.y.active(now)&&crosses)||(visible&&(g.zoom.active(now)||contentAnimating));
+   if((g.y.active(now)&&crosses)||(visible&&(g.zoom.active(now)||contentAnimating))){transitionActive=true;break;}
   }
-  bool layoutActive=false;for(const auto&item:groups){const auto&g=item.second;layoutActive=layoutActive||g.y.active(now)||g.zoom.active(now);}
-  manualTransition=manualTransition&&layoutActive;manualLayoutPending=false;
-  motion.setRunning(renderVisible&&((valid&&!untimed&&playing)||manualTransition),animationWall());
+  if(manualTransition){
+   manualTransition=std::any_of(groups.begin(),groups.end(),[now](const auto&item){
+    const auto&g=item.second;return g.y.active(now)||g.zoom.active(now);
+   });
+  }
+  manualLayoutPending=false;
+  motion.setRunning((valid&&!untimed&&playing)||manualTransition,animationWall());
   InvalidateRect(hwnd,nullptr,FALSE);schedule();
  }

@@ -11,7 +11,6 @@ if(Test-Path -LiteralPath $target){throw 'Use a new empty staging path.'}
 New-Item -ItemType Directory -Path $target | Out-Null
 $files=@('manifest.json','main.js','MiniLyricsHost.exe','preview.png','LICENSE','THIRD_PARTY.md')
 foreach($file in $files){Copy-Item -LiteralPath (Join-Path $sourceRoot $file) -Destination (Join-Path $target $file)}
-Copy-Item -LiteralPath (Join-Path $sourceRoot 'licenses') -Destination (Join-Path $target 'licenses') -Recurse
 $sourceInfo=@(
  'MiniLyrics — GPL-3.0-or-later',
  'Author: shoebillback',

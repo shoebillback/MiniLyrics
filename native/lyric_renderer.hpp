@@ -8,8 +8,8 @@ inline bool App::canScroll(int id)const{return !staticPreview()&&browseIndex<0&&
 
 inline float App::timedHorizontalPhase(const LyricGroup&g,double time,int id)const{
   if(!canScroll(id))return 0;
-  const Line*line=&g.content->model;
-  return float(clamp((time-line->time-900)/std::max(1200.,(line->duration>0?line->duration:4000)-1600),0,1));
+  const HorizontalScroll scroll(g.content->model);
+  return float(clamp((time-scroll.begin)/scroll.duration,0,1));
  }
 
 inline float App::horizontalPhase(const LyricGroup&g,double time,int id,double now)const{

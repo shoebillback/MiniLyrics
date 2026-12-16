@@ -29,7 +29,11 @@ class Bridge {
  void interrupt(uint64_t session){
   std::lock_guard<std::mutex> lock(lifetime);
   SOCKET s=client.load();
-  if(s!=INVALID_SOCKET&&epoch==session)shutdown(s,SD_BOTH);
+  if(s==INVALID_SOCKET||epoch!=session)return;
+  // A peer can leave its end open after FIN. Cancel a pending blocking
+  // receive before joining. Only the reader closes the socket handle.
+  shutdown(s,SD_BOTH);
+  CancelIoEx(reinterpret_cast<HANDLE>(s),nullptr);
  }
  static bool readBytes(SOCKET s,void* p,size_t n){char*b=static_cast<char*>(p);while(n){int r=recv(s,b,int(std::min<size_t>(n,65536)),0);if(r<=0)return false;b+=r;n-=r;}return true;}
  static bool writeBytes(SOCKET s,const void*p,size_t n){const char*b=static_cast<const char*>(p);while(n){int r=::send(s,b,int(std::min<size_t>(n,65536)),0);if(r<=0)return false;b+=r;n-=r;}return true;}

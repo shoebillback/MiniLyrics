@@ -69,10 +69,10 @@ int main(int argc,char**argv){try{
   size_t bgIdx=(10u*96u+80u)*4u;
   require(diagOut[bgIdx]>=250&&diagOut[bgIdx+1]>=250&&diagOut[bgIdx+2]>=250,"flat background remains clean white");
  }
- FluidBackground background;background.setCover(large->pixels,large->width,large->height,0,true);BackgroundSettings settings;settings.mode=1;
- background.prepare(settings,0,0);require(background.gpuReady(),background.gpuError.c_str());
+ FluidBackground background;background.setCover(large->pixels,large->width,large->height,0,true);BackgroundSettings settings;
+ background.prepare(settings,0,0);require(!background.pixels.empty(),"offscreen soft-light frame");
  require(background.pixels.size()==192*72*4,"higher resolution cover keeps the existing background output size");
  std::ofstream report(std::filesystem::path(argv[2])/"cover-resolution-results.json");
- report<<"{\"largeDecoded\":[512,512],\"smallDecoded\":[64,64],\"backgroundOutput\":[192,72],\"gpuReady\":true}";
- std::cout<<"PASS: cover decoding, superseded HTTP request and independent GPU background size\n";return 0;
+ report<<"{\"largeDecoded\":[512,512],\"smallDecoded\":[64,64],\"backgroundOutput\":[192,72],\"gpuReady\":false}";
+ std::cout<<"PASS: cover decoding, superseded HTTP request and independent background size\n";return 0;
 }catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}

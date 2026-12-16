@@ -8,7 +8,7 @@ MiniLyrics 是网易云音乐的 Windows 原生桌面歌词小窗，通过 Bette
 - 点击歌词或拖动进度条可跳转。小窗也能控制播放、暂停和切歌。
 - 播放或暂停时都可滚动浏览歌词。约 4 秒无操作后，视图回到当前句。
 - 拖动封面可移动小窗，拖动右下角可缩放。支持置顶和鼠标穿透，适配不同缩放比例的屏幕。
-- 显示专辑封面。背景默认使用「柔光流体」，也可选择现有渐变或 Lyricify 动态效果。
+- 显示专辑封面。默认「自动流动」让四个光斑独立变速、跨越中线并持续伸缩、旋转与弯曲，与「自然流体」共用 Reinhard 自适应曝光。「自然流体」在线性 RGB 中叠加四个光斑，使用 Reinhard 自适应曝光，每张封面计算一次曝光参数。「经典柔光」在左右两侧局部浮动，「呼吸渐变」让封面主副色缓慢明暗交替，「静态渐变」不持续运动。
 
 MiniLyrics 直接从网易云获取在线歌曲和云盘歌曲的歌词，优先使用逐字歌词。暂未接入本地导入歌曲和播客的歌词来源。
 
@@ -30,7 +30,12 @@ MiniLyrics 直接从网易云获取在线歌曲和云盘歌曲的歌词，优先
 powershell -NoProfile -File .\build.ps1
 ```
 
-本地安装包生成在 `dist/`，附带完整源码和许可证。JavaScript 源码位于 `core.js`、`player.js`、`lyrics.js` 和 `plugin.js`，原生窗口与绘制源码位于 `native/`。
+本地安装包生成在 `dist/`，附带完整源码和许可证。构建脚本按顺序合并以下模块生成 main.js。修改对应源码后重新构建，避免直接编辑生成文件。
+
+- core.js、player.js 负责数据规范化、播放状态和网易云接口适配。
+- lyrics.js、lyric-loader.js 负责歌词解析、请求重试和缓存。
+- protocol.js、favorite.js、settings-view.js 分别负责小窗通信、喜欢按钮和设置界面。
+- plugin.js 管理小窗会话，连接以上模块。原生窗口与绘制源码位于 native/。
 
 源码位于 `main` 分支。手动运行 GitHub Actions 的 `Build MiniLyrics` 并勾选 `publish` 后，工作流会把商店运行文件发布到 `plugin-release` 分支。
 
@@ -40,4 +45,4 @@ powershell -NoProfile -File .\build.ps1
 
 ## 许可证
 
-项目采用 [GPL-3.0-or-later](LICENSE)。第三方来源与署名见 [THIRD_PARTY.md](THIRD_PARTY.md)，第三方许可证见 [licenses](licenses/)。
+项目采用 [GPL-3.0-or-later](LICENSE)。第三方来源与署名见 [THIRD_PARTY.md](THIRD_PARTY.md)。

@@ -6,7 +6,7 @@
     let song=null,status='Paused',timeline=null,sequence=0,lastStoreState=null,cacheRead=null;
     const events=new Map(),bindings=new Map(),eventNames=['PlayProgress','Seek','PlayState'];
     const now=()=>env.performance?.now?.()??Date.now();
-    let lastAcceptedProgressAt=null,lastAcceptedSeekAt=null,bridgeSource=null;
+    let bridgeSource=null;
     let audioPlayerAvailable=false,canQueueLoadingSeek=false,controlSerial=0,lastControl=null;
     const startupSeek={target:null,resumedTrack:null,flushScheduled:false};
     const sessionReady=p=>!!p?.playId&&!p.restoreResource&&!p.isLoadingFirst;
@@ -49,7 +49,8 @@
         const active=!!own&&(entry===own||Array.isArray(entry)&&entry.includes(own));
         return [name,active?'subscribed':own?'lost':'waiting'];
       }));
-      const canControl=!!store&&!!bridge&&!disposed,progress=nativeStats.PlayProgress;
+      const canControl=api.ready,progress=nativeStats.PlayProgress;
+      const lastAcceptedProgressAt=progress.lastAcceptedAt,lastAcceptedSeekAt=nativeStats.Seek.lastAcceptedAt;
       const streamState=!store||disposed?'waiting-player':subscriptions.PlayProgress==='lost'?'subscription-lost':subscriptions.PlayProgress!=='subscribed'?'waiting-subscription':
         progress.lastOutcome==='filtered'?'events-filtered':lastAcceptedProgressAt===null?'waiting-progress':status==='Playing'&&now()-lastAcceptedProgressAt>=4500?'progress-stalled':status==='Playing'?'progress-live':'progress-paused';
       return {canControl,bridgeSource,originalInitialization:'unverified',subscriptions,streamState,
@@ -58,10 +59,10 @@
         timelineSource:timeline?.source??null,control:controlState(),events:Object.fromEntries(eventNames.map(name=>[name,{...nativeStats[name]}]))};
     }
     const emit=(name,detail)=>{for(const fn of [...events.get(name)??[]])try{fn({detail});}catch(e){env.console?.warn('[MiniLyrics] 播放订阅处理失败',e);}};
-    const sameSong=(a,b)=>!!a&&!!b&&a.trackId===b.trackId&&a.ncmId===b.ncmId&&a.lyricId===b.lyricId&&a.lyricUserId===b.lyricUserId&&a.songName===b.songName&&a.authorName===b.authorName&&a.cover?.url===b.cover?.url&&a.duration===b.duration;
+    const sameMetadata=(a,b)=>a.ncmId===b.ncmId&&a.lyricId===b.lyricId&&a.lyricUserId===b.lyricUserId&&a.songName===b.songName&&a.authorName===b.authorName&&a.cover?.url===b.cover?.url&&a.duration===b.duration;
     const validSongId=value=>/^[1-9]\d*$/.test(String(value))?String(value):'';
-    const readSong=()=>{
-      const state=store.getState(),p=state?.playing;if(!p?.resourceTrackId)return null;
+    const readSong=state=>{
+      const p=state?.playing;if(!p?.resourceTrackId)return null;
       const voice=state['page:vinylPage']?.currentVoice;
       if(p.resourceType==='voice'&&(!voice||String(voice.id)!==String(p.onlineResourceId)))return null;
       const v=p.resourceType==='voice'?voice:null;
@@ -93,14 +94,14 @@
     function sync(){
       if(disposed||!store)return;
       bindEvents();
-      const next=readSong();if(!next)return;
-      const changed=next.trackId!==song?.trackId,meta=!sameSong(next,song);
-      if(changed){timeline=null;sequence++;lastStoreState=null;lastAcceptedProgressAt=null;lastAcceptedSeekAt=null;cancelSeek(null,true);}
+      const snapshot=store.getState(),next=readSong(snapshot);if(!next)return;
+      const changed=next.trackId!==song?.trackId,meta=changed||!sameMetadata(next,song);
+      if(changed){timeline=null;sequence++;lastStoreState=null;nativeStats.PlayProgress.lastAcceptedAt=nativeStats.Seek.lastAcceptedAt=null;cancelSeek(null,true);}
       if(meta)song=next;
       // Redux uses 2 for playing; native PlayState uses a different enum.
-      const state=store.getState()?.playing?.playingState;
+      const state=snapshot.playing.playingState;
       const known=[-1,0,1,2].includes(state),nextStatus=state===2?'Playing':'Paused';
-      const stateChanged=known&&(changed||state!==lastStoreState);
+      const stateChanged=known&&state!==lastStoreState;
       if(stateChanged){status=nextStatus;lastStoreState=state;}
       if(timeline&&timeline.totalTime!==song.duration)timeline={...timeline,totalTime:song.duration};
       if(meta)emit('songChange',song);
@@ -118,9 +119,8 @@
     function progress(id,seconds,seek=false,source=seek?'seek':'progress',code=0){
       const name=source==='progress'?'PlayProgress':source==='seek'?'Seek':null,event=name?receive(name,id):null;
       sync();
-      const reason=!song?'no-song':!matches(id)?'song-mismatch':seek&&code!==0?'seek-failed':typeof seconds!=='number'||!Number.isFinite(seconds)||seconds<0?'invalid-time':null;
+      const reason=!song?'no-song':!matches(id)?'song-mismatch':seek&&code!==0?'seek-failed':!Number.isFinite(seconds)||seconds<0?'invalid-time':null;
       if(event)outcome(event,reason);if(reason)return;
-      if(source==='progress')lastAcceptedProgressAt=now();else if(source==='seek')lastAcceptedSeekAt=now();
       timeline={songId:song.trackId,currentTime:seconds*1000,totalTime:song.duration,sequence:++sequence,seek,source,receivedAt:event?.lastReceivedAt??null};
       if(source!=='restore'&&startupSeek.target?.trackId===song.trackId&&Math.abs(timeline.currentTime-startupSeek.target.target)<=250)startupSeek.target=null;
       emit('timelineUpdate',timeline);
@@ -171,12 +171,12 @@
     }
     function connectBridge(){
       if(bridge)return;
-      const usable=candidate=>!!(candidate?._Adapter??candidate?._envAdapter)?.registerCallMap&&
-        typeof candidate?.appendRegisterCall==='function'&&typeof candidate?.removeRegisterCall==='function';
-      const native=find(webpackRequire,e=>typeof e.Bridge?.appendRegisterCall==='function'&&typeof e.Bridge?.removeRegisterCall==='function')?.Bridge;
+      const supportsEvents=b=>typeof b?.appendRegisterCall==='function'&&typeof b?.removeRegisterCall==='function';
+      const native=find(webpackRequire,e=>supportsEvents(e.Bridge))?.Bridge;
       const selected=native??env.legacyNativeCmder;
-      if(!usable(selected))return;
-      bridge=selected;nativeAdapter=selected._Adapter??selected._envAdapter;bridgeSource=native?'internal':'legacy';
+      const adapter=selected?._Adapter??selected?._envAdapter;
+      if(!adapter?.registerCallMap||(!native&&!supportsEvents(selected)))return;
+      bridge=selected;nativeAdapter=adapter;bridgeSource=native?'internal':'legacy';
     }
     function initialize(require){
       if(disposed||!require||store)return;
@@ -210,7 +210,7 @@
         if(chunks?.push){
           const key='minilyrics_player_'+Date.now()+'_'+Math.random().toString(36).slice(2);
           const modules={[key]:(module,exports,require)=>initialize(require)};
-          chunks.push(chunks[0]&&Array.isArray(chunks[0])?[[key],modules,[[key]]]:[[key],modules]);
+          chunks.push(Array.isArray(chunks[0])?[[key],modules,[[key]]]:[[key],modules]);
         }
       }catch(e){env.console?.debug('[MiniLyrics] 等待播放器就绪',e);}
       finally{starting=false;if(!disposed&&(!store||!bridge))retry=env.setTimeout(start,1000);}
@@ -252,7 +252,7 @@
       const own={requestId:requestId??++controlSerial,trackId,target:ms};startupSeek.target=own;
       lastControl={action:'seek',route:'queued-start',targetMs:ms,at:now()};
       try{
-        if(p.restoreResource||p.isLoadingFirst)dispatch('playing/setPlayingPosition',{duration:ms/1000});
+        if(!needsLoadingQueue)dispatch('playing/setPlayingPosition',{duration:ms/1000});
         else dispatch('playing/onLoadingSeekUpdate',{loadingSeekDuration:ms/1000});
         // nativePlay uses restore.current || loadingSeekDuration: zero must
         // also clear an older loading target rather than fall back to it.

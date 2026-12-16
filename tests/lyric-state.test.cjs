@@ -1,6 +1,15 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const C=require('../core.js'),{fixture}=require('./bridge-fixture.cjs');
 const {parseLyrics}=require('../lyrics.js');
+test('a blank cannot mask lyrics sharing its timestamp, in either order',()=>{
+ for(const lrc of ['[00:01]A\n[00:01]\n[00:05]B','[00:01]\n[00:01]A\n[00:05]B']){
+  const {lines}=parseLyrics({code:200,lrc});
+  assert.deepEqual(lines.map(l=>[l.time,l.duration,l.text]),[[1000,4000,'A'],[5000,0,'B']]);
+ }
+ const yrc='[0,1000](0,1000,0)A\n[0,4000](0,4000,0)\u200b\n[5000,500](5000,500,0)B';
+ const {lines}=parseLyrics({code:200,yrc});
+ assert.deepEqual(lines.map(l=>[l.time,l.duration,l.text]),[[0,1000,'A'],[1000,4000,''],[5000,500,'B']]);
+});
 test('contiguous LRC blanks form one interlude per gap (NetEase 2635484160)',()=>{
  const lrc='[00:01]A\n[00:25.131]\n[00:25.560]\n[00:26.218]B\n[00:33.494]\n[00:34.495]\n[00:37.622]C\n[01:16.229]\n[01:25.575]\n[01:34.836]D\n[03:07.086]\n[03:07.655]\n[03:08.685]E';
  const {lines}=parseLyrics({code:200,lrc});

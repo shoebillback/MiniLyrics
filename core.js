@@ -56,18 +56,19 @@
       const text=String(value).toLowerCase();
       return text==='playing'?true:['paused','stopped','ended'].includes(text)?false:null;
     };
-    function reset(){reported=null;inferred=false;point=null;run=null;lastMotionAt=-Infinity;}
+    function resetProgress(){inferred=false;point=null;run=null;lastMotionAt=-Infinity;}
+    function reset(){reported=null;resetProgress();}
     function report(value,force=false){
       const next=parse(value);
       if(next!==null&&(force||next!==reported)){
-        reported=next;inferred=false;point=null;run=null;lastMotionAt=-Infinity;
+        reported=next;resetProgress();
       }
       return playing();
     }
     function sample(position,now,status,discontinuous=false){
       report(status);
+      if(reported===true)return true;
       const next={position,at:now};
-      if(reported===true){point=next;run=null;return true;}
       if(discontinuous){point=next;run=null;}
       else if(!point)point=next;
       else if(position!==point.position){
@@ -85,7 +86,7 @@
       if(inferred&&now-lastMotionAt>=2000){inferred=false;run=null;}
       return playing();
     }
-    return {sample,event:value=>report(value,true),reset,resetProgress:()=>{point=null;run=null;inferred=false;lastMotionAt=-Infinity;},
+    return {sample,event:value=>report(value,true),reset,resetProgress,
       current:playing,snapshot:()=>({reportedPlaying:reported,playing:playing(),inferredFromProgress:inferred,
         progressSamples:run?.steps??0})};
   }

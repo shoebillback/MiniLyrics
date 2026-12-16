@@ -64,7 +64,7 @@ struct NativeTest {
  };
  static void pausedBrowse(){
   int failures=0;auto run=[&](const char*name,auto scenario){try{scenario();std::cout<<"PASS: "<<name<<"\n";}catch(const std::exception&e){failures++;std::cout<<"FAIL: "<<name<<": "<<e.what()<<"\n";}};
-  auto ready=[](Fixture&f,bool playing=false){auto&a=f.a;f.lines();a.lines[10].words={{L"Lyric 10",20000,4000}};a.playing=playing;a.snapRow=false;a.update();a.testWallMs+=1200;a.update();if(!playing){a.background.mode=2;a.background.animated=true;a.update();}};
+  auto ready=[](Fixture&f,bool playing=false){auto&a=f.a;f.lines();a.lines[10].words={{L"Lyric 10",20000,4000}};a.playing=playing;a.snapRow=false;a.update();a.testWallMs+=1200;a.update();if(!playing){a.background.mode=SoftLightBackgroundMode;a.background.animated=true;a.update();}};
   run("paused wheel moves and scales for 250ms, then stops",[&]{
    Fixture f;ready(f);auto&a=f.a;double position=a.current(),background=a.backgroundClock.time(a.animationWall());float before=a.group(9).y.value(a.motionNow()),zoom=a.group(9).zoom.value(a.motionNow());
    f.wheel(120);require(a.browseIndex==9,"wheel selects earlier lyric");expectNear(a.group(9).y.duration,250,"browse uses 250ms");expectNear(a.group(9).y.value(a.motionNow()),before,"first frame is continuous");expectNear(a.group(9).zoom.value(a.motionNow()),zoom,"first font size is continuous");require(a.frameRunning,"paused manual animation requests frames");
@@ -432,15 +432,14 @@ struct NativeTest {
  }
  static void backgrounds(const std::filesystem::path&directory){
   BackgroundClock clock;clock.update(true,1,0);expectNear(clock.time(100),100,"background clock advances");clock.update(true,2,100);expectNear(clock.position(150),200,"speed changes preserve phase continuity");clock.update(false,2,150);expectNear(clock.position(1000),200,"pause freezes background phase");expectNear(clock.time(1000),150,"pause freezes texture sampling clock");clock.update(true,.5,1000);expectNear(clock.position(1200),300,"background resumes at selected speed");
-  BackgroundSettings s;s.mode=1;s.fps=15;FluidBackground cached;
+  BackgroundSettings s;s.fps=15;FluidBackground cached;
   for(int i=0;i<60;i++)cached.prepare(s,i*1000./60,i*1000./60);
-  require(cached.gpuReady(),cached.gpuError.c_str());require(cached.revision==15,"60 FPS lyric drawing must build only 15 background textures per second");auto last=cached.pixels;auto revision=cached.revision;
+  require(!cached.pixels.empty(),"offscreen frame available");require(cached.revision==15,"60 FPS lyric drawing must build only 15 background textures per second");auto last=cached.pixels;auto revision=cached.revision;
   for(int i=0;i<10;i++)cached.prepare(s,983.333333,983.333333);require(cached.revision==revision&&cached.pixels==last,"static time reuses background texture");
-  cached.prepare(s,2000,20000);require(cached.pixels!=last,"fluid background changes over time");auto soft=cached.pixels;s.mode=3;cached.prepare(s,2000,20000);require(cached.pixels!=soft,"dark and soft styles differ");
-  uint64_t softSum=0,darkSum=0;for(size_t p=0;p<soft.size();p+=4){softSum+=soft[p]+soft[p+1]+soft[p+2];darkSum+=cached.pixels[p]+cached.pixels[p+1]+cached.pixels[p+2];}require(darkSum<softSum,"dark fluid preserves stronger text contrast");
-  std::vector<uint8_t>red(16,0);for(int p=0;p<16;p+=4){red[p+2]=255;red[p+3]=255;}auto palette=coverBackgroundPalette(red,2,2);require(palette[0].r>palette[0].b,"cover quadrants determine background palette");cached.setPalette(palette);cached.prepare(s,2000,20000);require(cached.pixels!=soft,"cover changes invalidate cached texture");
+  cached.prepare(s,2000,20000);require(cached.pixels!=last,"fluid background changes over time");
+  std::vector<uint8_t>red(16,0);for(int p=0;p<16;p+=4){red[p+2]=255;red[p+3]=255;}
   std::vector<uint8_t>blue(16,0),green(16,0);for(int p=0;p<16;p+=4){blue[p]=255;blue[p+3]=255;green[p+1]=255;green[p+3]=255;}
-  s.mode=1;cached.setCover(red,2,2,3000,true);cached.prepare(s,3000,20000);auto before=cached.pixels;
+  cached.setCover(red,2,2,3000,true);cached.prepare(s,3000,20000);auto before=cached.pixels;
   cached.setCover(blue,2,2,3000);cached.prepare(s,3000,20000);require(cached.pixels==before,"new artwork starts from previous background, without default flash");
   cached.prepare(s,3250,20000);require(cached.pixels!=before,"artwork transition has intermediate pixels");auto middle=cached.pixels;
   cached.setCover(green,2,2,3250);cached.prepare(s,3250,20000);int largest=0;for(size_t i=0;i<middle.size();i++)largest=std::max(largest,std::abs(int(middle[i])-int(cached.pixels[i])));require(largest<=2,"rapid switch continues from current blend");
@@ -449,24 +448,78 @@ struct NativeTest {
   Fixture f;auto&a=f.a;f.lines();f.layout(4,4);
   a.cover.width=a.cover.height=2;a.cover.pixels=red;a.fluid.setCover(red,2,2,0,true);a.fluid.prepare(s,0,0);auto retained=a.fluid.pixels;a.loadCover(L"https://example.invalid/pending");a.fluid.prepare(s,0,0);require(a.fluid.pixels==retained&&a.cover.pixels==red,"pending download retains artwork and background");
   auto stale=std::make_unique<CoverData>();stale->epoch=a.coverEpoch-1;stale->width=stale->height=2;stale->pixels=blue;a.onCover(std::move(stale));require(a.cover.pixels==red,"late cover result cannot replace current artwork");
-  for(int mode:{1,2,3,4})for(int fps:{10,15,30,45,60}){Json options=Json::obj();options["mode"]=mode;options["fps"]=fps;options["animated"]=true;a.readBackground(options);f.interval(21000);expectNear(a.framePeriod,1000./fps,"background uses selected independent frame rate");}
+  for(int mode:{4,5,7,6})for(int fps:{10,15,30,45,60}){Json options=Json::obj();options["mode"]=mode;options["fps"]=fps;options["animated"]=true;a.readBackground(options);f.interval(21000);expectNear(a.framePeriod,1000./fps,"background uses selected independent frame rate");}
   a.background.animated=false;expectNear(f.interval(21000),200,"static fluid does not force background frames");a.background.mode=0;a.background.animated=true;expectNear(f.interval(21000),200,"gradient preserves idle scheduling");
-  f.layout(10);a.background.mode=1;a.playing=false;a.update();require(!a.frameRunning,"paused background stops scheduling");a.playing=true;a.valid=false;a.update();require(!a.frameRunning,"stalled playback freezes background");
+  f.layout(10);a.background.mode=SoftLightBackgroundMode;a.playing=false;a.update();require(!a.frameRunning,"paused background stops scheduling");a.playing=true;a.valid=false;a.update();require(!a.frameRunning,"stalled playback freezes background");
   a.valid=true;a.lines.clear();a.groups.clear();a.index=-1;a.focusIndex=-1;a.background.fps=15;f.interval(0);expectNear(a.framePeriod,1000./15,"fluid still animates when a playing track has no lyrics");
-  Json invalid=Json::obj();invalid["mode"]=-100;invalid["fps"]=1;invalid["speed"]=1000;a.readBackground(invalid);require(a.background.mode==0&&a.background.fps==60&&a.background.speed==3,"native background options are bounded");
+  Json invalid=Json::obj();invalid["mode"]=-100;invalid["fps"]=1;invalid["speed"]=1000;a.readBackground(invalid);require(a.background.mode==7&&a.background.fps==60&&a.background.speed==3,"native background options are bounded");
   if(!directory.empty()){
-   a.background={3,false,2,30};a.settingsPath=(directory/"background-settings.json").wstring();a.save();require(std::filesystem::exists(a.settingsPath),"background settings saved");
+   a.background={6,false,2,30};a.settingsPath=(directory/"background-settings.json").wstring();a.save();require(std::filesystem::exists(a.settingsPath),"background settings saved");
    auto previous=env(L"MINILYRICS_SETTINGS");SetEnvironmentVariableW(L"MINILYRICS_SETTINGS",a.settingsPath.c_str());App restored;SetEnvironmentVariableW(L"MINILYRICS_SETTINGS",previous.empty()?nullptr:previous.c_str());require(restored.background==a.background,"background options restore from settings file");
   }
-  a.fluid.setPalette(defaultBackgroundPalette());Surface surface;surface.g.init(surface.target.get(),a.bgA,a.bgB,CoverData(),600,160);a.width=600;a.height=160;a.testWallMs=1000;a.backgroundClock=BackgroundClock();a.backgroundClock.update(true,1,1000);
+  a.fluid.setCover({},0,0,0,true);Surface surface;surface.g.init(surface.target.get(),a.bgA,a.bgB,CoverData(),600,160);a.width=600;a.height=160;a.testWallMs=1000;a.backgroundClock=BackgroundClock();a.backgroundClock.update(true,1,1000);
   auto frame=[&](){surface.target->BeginDraw();surface.target->Clear(D2D1::ColorF(D2D1::ColorF::Black));a.drawBackground(surface.g,D2D1::RoundedRect(D2D1::RectF(.5f,.5f,599.5f,159.5f),17,17));check(surface.target->EndDraw());GdiFlush();return std::vector<BYTE>(surface.pixels,surface.pixels+Surface::width*Surface::height*4);};
   std::vector<BYTE>previous;
-  for(int mode:{0,1,2,3,4}){Json options=Json::obj();options["mode"]=mode;a.readBackground(options);auto image=frame();if(!previous.empty())require(image!=previous,"each mode changes actual background pixels");previous=image;if(!directory.empty())surface.save(directory/("background-mode-"+std::to_string(mode)+".bmp"));}
-  a.background.mode=1;a.fluid.invalidate();auto initial=frame();a.testWallMs=3000;auto moving=frame();require(initial!=moving,"native dynamic rendering changes pixels");a.backgroundClock.update(false,1,3000);auto frozen=frame();revision=a.fluid.revision;a.testWallMs=8000;require(frame()==frozen&&a.fluid.revision==revision,"paused render is pixel-identical without texture rebuild");
+  for(int mode:{0,6,5,4,7}){Json options=Json::obj();options["mode"]=mode;a.readBackground(options);auto image=frame();if(!previous.empty())require(image!=previous,"each mode changes actual background pixels");previous=image;if(!directory.empty())surface.save(directory/("background-mode-"+std::to_string(mode)+".bmp"));}
+  for(int mode:{4,5,7,6}){
+   Json style=Json::obj();style["mode"]=mode;a.readBackground(style);
+   a.testWallMs=1000;a.backgroundClock=BackgroundClock();a.backgroundClock.update(true,1,1000);
+   a.fluid.invalidate();auto initial=frame();a.testWallMs=3000;auto moving=frame();require(initial!=moving,"native dynamic rendering changes pixels");a.backgroundClock.update(false,1,3000);auto frozen=frame();revision=a.fluid.revision;a.testWallMs=8000;require(frame()==frozen&&a.fluid.revision==revision,"paused render is pixel-identical without texture rebuild");
+  }
+  auto brush=surface.g.breathing.get();
+  require(brush&&!a.fluid.sharedOutput(),"gradient uses a D2D brush without an offscreen GPU texture");
+  a.backgroundClock.update(true,1,8000);a.testWallMs+=500;auto start=frame();
+  require(brush==surface.g.breathing.get(),"steady breathing retains the brush");
+  auto now=a.backgroundClock.time(a.animationWall());
+  a.fluid.setCover(red,2,2,now,false,BreathingBackgroundMode);
+  require(frame()==start,"gradient fade starts without a flash");
+  a.testWallMs+=300;auto mid=frame();require(mid!=start,"gradient interpolates cover colors");
+  a.fluid.setCover(blue,2,2,now+300,false,BreathingBackgroundMode);
+  require(frame()==mid,"gradient rapid switch inherits current colors");
+  a.testWallMs+=650;require(frame()!=mid&&!a.fluid.softLightCoverFading(now+950),"gradient settles");
+
  }
  static void softLightBackground(const std::filesystem::path&directory){
   Fixture fixture;auto&app=fixture.a;app.background={};
-  require(app.background==BackgroundSettings{4,true,1,60},"new native background defaults to animated soft light");
+  require(app.background==BackgroundSettings{7,true,1,60},"native background defaults to auto flow");
+  for(int rate:{10,15,30,45,60}){
+   app.background.fps=rate;
+   app.systemMoving=app.transitionActive=true;
+   app.prepareBackground(nullptr);
+   require(app.fluid.lastFps==rate,"drag and lyric motion respect selected background rate");
+  }
+  app.systemMoving=app.transitionActive=false;
+  app.background.mode=SoftLightBackgroundMode;
+  auto split=[](int percent){
+   std::vector<BYTE> p(400,255);
+   for(int x=0;x<100;x++){
+    p[x*4]=x<percent?230:133;p[x*4+1]=x<percent?90:80;p[x*4+2]=x<percent?33:255;
+   }
+   return soft_light::coverPalette(p,100,1);
+  };
+  const auto mostlyBlue=split(90),balanced=split(55),repeat=split(55);
+  const auto rareWarm=split(91),rareCool=split(9);
+  auto blue=[](soft_light::Color c){return c.b-c.r>.25f;};
+  auto pink=[](soft_light::Color c){return c.r>c.b&&c.r-c.g>.2f;};
+  require(blue(mostlyBlue.colors[0])&&pink(mostlyBlue.colors[1]),"largest cluster comes first");
+  require(blue(mostlyBlue.colors[2])&&pink(mostlyBlue.colors[3]),"retain cool and warm accents");
+  require(blue(rareWarm.colors[0])&&pink(rareWarm.colors[1]),"warm secondary retains its hue");
+  require(pink(rareCool.colors[0])&&blue(rareCool.colors[1]),"cool secondary retains its hue");
+  require(std::abs(balanced.colors[1].g-80.f/255)<.001f&&balanced.colors[1].r>.999f,"secondary is unblended");
+  const auto solid=split(100);
+  require(solid.colors[0].b==solid.colors[1].b&&solid.colors[0].r==solid.colors[1].r,"solid art repeats dominant");
+  const auto sheet=soft_light::coverPalette({94,88,73,255,94,88,73,255,94,88,73,255,
+    0,0,0,255,0,0,0,255,80,69,166,255},6,1);
+  require(std::abs(sheet.colors[0].r-73.f/255)<.001f&&std::abs(sheet.colors[1].r-166.f/255)<.001f,
+          "gray-blue dominant and midtone secondary beat black outlines");
+  for(size_t i=0;i<4;++i){
+   auto a=balanced.colors[i],b=repeat.colors[i];
+   require(a.r==b.r&&a.g==b.g&&a.b==b.b,"palette repeatability");
+  }
+  auto gray=soft_light::coverPalette({0,0,0,255,255,255,255,255,0,0,0,0},3,1);
+  for(auto c:gray.colors)require(std::abs(c.r-c.g)+std::abs(c.g-c.b)<.001f,"neutral art stays neutral");
+  const auto vivid=soft_light::coverPalette({0,0,255,255,255,255,0,255},2,1);
+  require(vivid.colors[3].r-vivid.colors[3].g>.4f&&vivid.colors[2].b-vivid.colors[2].r>.4f,"complementary accents retain both hues");
   constexpr unsigned width=360,height=130,side=256;
   std::vector<BYTE> red(side*side*4);
   for(size_t i=0;i<red.size();i+=4){red[i]=24;red[i+1]=20;red[i+2]=230;red[i+3]=255;}
@@ -512,16 +565,19 @@ struct NativeTest {
   for(size_t i=0;i<first.size();i+=4)blueLift=std::max(blueLift,int(first[i])-int(flatRed[i]));
   require(blueLift>=5&&colors.accent<total/100&&colors.dominant>total*9/10,
           "a 4x4 accent is visible as a tint without taking over a red background");
-  require(colors.lightest-colors.darkest>=24&&colors.contrast>=5.,"soft light retains visible tonal contrast behind white lyrics");
+  require(colors.lightest-colors.darkest>=15&&colors.contrast>=5.,"additive light retains visible tonal contrast behind white lyrics");
   auto revision=app.fluid.revision;app.testWallMs+=1;require(frame()==first&&app.fluid.revision==revision,"repaints within one background frame reuse its dither and pixels");
-  app.testWallMs+=1249;app.update();const auto moving=frame();
+  app.testWallMs+=1249;app.update();const auto early=frame();
+  require(early!=first&&measure(early).dominant>total*9/10,"slow drift starts promptly and preserves the dominant color");
+  // Compare the full displacement over four seconds at the slower drift rate.
+  app.testWallMs+=2750;app.update();const auto moving=frame();
   if(!directory.empty())surface.save(directory/"soft-light-small-subject-moving.bmp");
   double change=0;
   for(size_t i=0;i<first.size();++i)if(i%4!=3)change+=std::abs(int(first[i])-int(moving[i]));
   change/=total*3;
   require(change>=4.&&measure(moving).dominant>total*9/10,"compact soft light moves while retaining its dominant color");
   const auto state=app.state("background-state");
-  require(state["backgroundBackend"].s()=="soft-light-cpu"&&!state["backgroundGpuReady"].b(),"mode 4 renders independently of Lyricify");
+  require(state["backgroundBackend"].s()=="soft-light-cpu"&&!state["backgroundGpuReady"].b(),"offscreen soft light uses CPU");
   app.playing=false;app.update();const auto frozen=frame();revision=app.fluid.revision;
   app.testWallMs+=5000;app.update();require(!app.frameRunning&&frame()==frozen&&app.fluid.revision==revision,"pausing freezes mode 4 and its frame cache");
 
@@ -545,7 +601,7 @@ struct NativeTest {
   app.setRenderVisible(false);
   app.testWallMs+=1000;app.setRenderVisible(true);
   require(frame()==coverMid,"reopening a hidden window resumes the fade from the visible colors");
-  app.testWallMs+=242;app.update();frame();revision=app.fluid.revision;
+  app.testWallMs+=392;app.update();frame();revision=app.fluid.revision;
   const auto frameBucket=app.fluid.lastBucket;
   app.testWallMs+=8;app.update();frame();
   require(app.fluid.lastBucket==frameBucket&&app.fluid.revision==revision+1,"the final palette is painted even in the preceding frame's rate bucket");
@@ -563,7 +619,83 @@ struct NativeTest {
   require(middle!=start,"cover crossfade exposes an intermediate palette");
   blend.setCover(red,side,side,250);blend.prepare(options,250,1250);
   require(blend.pixels==middle,"a cover switch during a fade starts from the visible palette");
-  blend.prepare(options,750,1250);require(blend.pixels==start,"rapid cover switch reaches the newest palette");
+  blend.prepare(options,900,1250);require(blend.pixels==start,"rapid cover switch reaches the newest palette");
+
+  {
+   soft_light::Renderer r;
+   std::array<float,4> lo{1,1,1,1},hi{};
+   int rightOfSecondary=0;
+   for(int ms=0;ms<180000;ms+=50){
+    const auto f=r.frame(360,130,0,ms);
+    for(size_t i=0;i<4;++i){
+     const float x=f.spots[i].x/f.aspect;
+     lo[i]=std::min(lo[i],x);hi[i]=std::max(hi[i],x);
+    }
+    rightOfSecondary+=f.spots[0].x>f.spots[1].x;
+   }
+   for(size_t i=0;i<4;++i)
+    require(lo[i]<.10f&&hi[i]>.90f&&lo[i]>=.049f&&hi[i]<=.951f,"each spot travels across both halves");
+   require(rightOfSecondary>1440&&rightOfSecondary<2160,"both color orders occupy at least 40% of three minutes");
+  }
+
+  {
+   soft_light::Renderer r;
+   auto f=r.frame(360,130,0,0);
+   require(f.exposureK>=.035f&&r.frame(360,130,0,0,soft_light::Motion::Classic).exposureK==0,"classic uses the original curve");
+   r.setCover({255,255,255,255},1,1,0,true);
+   const float whiteK=r.frame(360,130,0,0).exposureK;
+   require(std::abs(whiteK-.53440948f)<.00001f,"white exposure matches preview C");
+   for(double ms:{0.,5200.,18000.,155300.}){
+    f=r.frame(360,130,ms,ms);
+    require(f.exposureK==whiteK&&r.frame(600,130,ms,ms).exposureK==whiteK,"motion and resize keep exposure constant");
+    std::vector<BYTE> px;r.draw(192,72,360,130,ms,ms,px);
+    for(int y:{0,36,71})for(int x:{0,96,191}){
+     double u=(x+.5)/192,z=2*u-1,v=(y+.5)/72+(1-z*z)*(f.bend+3*z*f.twist);
+     double red=f.base.r,green=f.base.g,blue=f.base.b;
+     for(auto p:f.spots){
+      double a=u*f.aspect-p.x,b=v-p.y;
+      double weight=std::pow(std::max(0.,1-.28*(p.xx*a*a+p.xy*a*b+p.yy*b*b)),4);
+      red+=weight*p.light.r;green+=weight*p.light.g;blue+=weight*p.light.b;
+     }
+     double gain=std::min(.155/(.2126*red+.7152*green+.0722*blue+whiteK),1/std::max({red,green,blue}));
+     int off=(192*y+x)*4;
+     for(double ch:{blue,green,red})require(std::abs(px[off++]-soft_light::encodedByte(float(ch*gain)))<=1.01f,"Reinhard pixel matches reference");
+    }
+   }
+   r.setCover({0,0,0,255},1,1,200000,false);
+   float middle=r.frame(360,130,200325,0).exposureK;
+   require(r.frame(360,130,200000,0).exposureK==whiteK&&std::abs(middle-(whiteK+.035f)/2)<1e-6f&&
+           r.frame(360,130,200650,0).exposureK==.035f,"smooth exposure fade to black floor");
+   r.setCover({0,0,255,255},1,1,200325,false);
+   require(r.frame(360,130,200325,0).exposureK==middle&&std::abs(r.frame(360,130,200975,0).exposureK-.136917f)<1e-5f,"interrupted fade preserves exposure");
+  }
+  {
+   soft_light::Renderer r;
+   std::array<int,4> left{};
+   for(int ms=0;ms<180000;ms+=100){
+    const auto f=r.frame(360,130,ms,ms,soft_light::Motion::Auto);
+    for(size_t i=0;i<left.size();++i)left[i]+=f.spots[i].x<f.aspect*.5f;
+   }
+   for(int n:left)require(n>720&&n<1080,"auto flow spends at least 40 percent on each side");
+  }
+  // A song change snapshots the left-to-right order, independent of later motion.
+  for(auto path:{soft_light::Motion::Natural,soft_light::Motion::Classic,soft_light::Motion::Auto})for(double phase:{0.,1250.,4000.,18000.}){
+   soft_light::Renderer r;
+   r.setCover(red,side,side,0,true);
+   const auto before=r.frame(360,130,0,phase,path);
+   r.setCover(std::vector<BYTE>{255,0,0,255},1,1,0,false,phase,path);
+   std::array<int,4> order{0,1,2,3};
+   std::stable_sort(order.begin(),order.end(),[&](int x,int y){return before.spots[x].x<before.spots[y].x;});
+   for(int rank=0;rank<4;rank++){
+    const int id=order[rank];
+    const auto original=before.spots[id].light;
+    require(r.frame(360,130,50*rank,phase,path).spots[id].light.r==original.r,"no color change before spot delay");
+    require(r.frame(360,130,50*rank+25,phase,path).spots[id].light.r!=original.r,"each spot starts on its own beat");
+   }
+   require(r.frame(360,130,0,phase,path).warp==0&&r.coverFading(649)&&!r.coverFading(650),"650ms fade lifetime");
+   require(std::abs(r.frame(360,130,325,phase,path).warp-1.35f*.87f)<1e-6f,"135% warp at midpoint");
+   require(r.frame(360,130,650,phase,path).warp==0,"steady playback has no transition warp");
+  }
 
   auto texturedRed=red;
   for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x){
@@ -610,7 +742,7 @@ struct NativeTest {
     cyanArea+=g-r>=12&&b-r>=18;
    }
    const auto sample=measure(neutral.pixels);
-   require(cyanArea<neutral.pixels.size()/400&&sample.lightest-sample.darkest>=15&&sample.contrast>=5.,
+   require(cyanArea<neutral.pixels.size()/400&&sample.lightest-sample.darkest>=4&&sample.contrast>=5.,
            "a tiny cyan detail leaves a low-chroma cover softly gray-purple with readable text");
   }
 
@@ -620,12 +752,17 @@ struct NativeTest {
    const auto previous=env(L"MINILYRICS_SETTINGS");
    SetEnvironmentVariableW(L"MINILYRICS_SETTINGS",path.c_str());
    App migrated;
+   {std::ofstream old(path);old<<R"({"BackgroundRenderer":"soft-light-v1","Background":{"mode":5,"animated":true,"speed":2,"fps":60}})";}
+   App upgraded;
+   {std::ofstream newer(path);newer<<R"({"BackgroundRenderer":"soft-light-v2","Background":{"mode":5,"animated":true,"speed":2,"fps":60}})";}
+   App restored;
    SetEnvironmentVariableW(L"MINILYRICS_SETTINGS",previous.empty()?nullptr:previous.c_str());
-   require(migrated.background==BackgroundSettings{4,true,2,15},"legacy native settings migrate to animated soft light once and keep speed and rate");
+   require(upgraded.background==BackgroundSettings{7,true,2,60}&&restored.background==BackgroundSettings{5,true,2,60},"classic migrates once, then respects explicit selection");
+   require(migrated.background==BackgroundSettings{7,false,2,15},"retired native mode retains the animation switch, speed and rate");
   }
   std::cout<<"PASS: soft light small subject, red dominance, white text contrast "<<colors.contrast<<", mean motion "<<change<<", fade and pause\n";
  }
- // Compare real D2D/D3D interop against the original readback path.
+ // Compare the soft-light GPU result with the CPU reference.
  // Readback below is test-only and deliberately runs outside BeginDraw.
  static std::vector<BYTE> readBackgroundPixels(ID2D1RenderTarget* target,FluidBackground& source){
   if(!source.sharedOutput())return source.pixels;
@@ -636,44 +773,15 @@ struct NativeTest {
   props.dpiX=props.dpiY=96;
   props.bitmapOptions=D2D1_BITMAP_OPTIONS_CPU_READ|D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
   Com<ID2D1Bitmap1> copy;
-  check(dc->CreateBitmap({192,72},nullptr,0,&props,copy.put()));
+  const auto size=source.sharedOutput()->GetPixelSize();
+  check(dc->CreateBitmap(size,nullptr,0,&props,copy.put()));
   check(copy->CopyFromBitmap(nullptr,source.sharedOutput(),nullptr));
   D2D1_MAPPED_RECT map{};
-  std::vector<BYTE> result(192*72*4);
+  std::vector<BYTE> result(size.width*size.height*4);
   check(copy->Map(D2D1_MAP_OPTIONS_READ,&map));
-  for(unsigned y=0;y<72;++y)std::memcpy(result.data()+y*192*4,map.bits+y*map.pitch,192*4);
+  for(unsigned y=0;y<size.height;++y)std::memcpy(result.data()+y*size.width*4,map.bits+y*map.pitch,size.width*4);
   check(copy->Unmap());
   return result;
- }
- static void compareBackgroundPaths(ID2D1RenderTarget* target){
-  FluidBackground reference,shared;
-  BackgroundSettings settings;
-  for(int mode:{1,2,3}){
-   settings.mode=mode;
-   for(int ms:{0,200,1000}){
-    if(ms==0){
-     std::vector<uint8_t> cover={30,60,220,255,150,20,80,255,80,180,30,255,180,100,20,255};
-     shared.setCover(cover,2,2,0);reference.setCover(cover,2,2,0);
-    }
-    shared.prepare(settings,ms,ms,false,target);
-    reference.prepare(settings,ms,ms);
-    require(shared.sharedOutput()&&shared.pixels.empty(),"GPU output bypasses CPU staging");
-    const auto actual=readBackgroundPixels(target,shared);
-    require(reference.pixels.size()==actual.size(),"reference produced a full background");
-    int delta=0;
-    for(size_t i=0;i<actual.size();++i)
-     delta=std::max(delta,std::abs(int(actual[i])-int(reference.pixels[i])));
-    require(delta<=1,"shared shader output agrees with reference to one channel level");
-   }
-  }
-  shared.releaseGpu();
-  require(!shared.sharedOutput()&&shared.cachedShaders.fullVS.get()&&shared.cachedShaders.meshPS.get(),"mode switch retains only one shader set without output textures");
-  shared.prepare(settings,1000,1000,false,target);
-  require(shared.sharedOutput()&&!shared.cachedShaders.fullVS.get(),"shader set returns to active renderer");
-  const auto resumed=readBackgroundPixels(target,shared);
-  require(resumed.size()==reference.pixels.size()&&std::equal(resumed.begin(),resumed.end(),reference.pixels.begin(),[](int a,int b){return std::abs(a-b)<=1;}),"reused shaders preserve pixels");
-  shared.detachTarget();
-  require(!shared.gpuReady()&&!shared.sharedOutput()&&!shared.cachedShaders.fullVS.get(),"target loss releases shared resources");
  }
  static void wordBaselines(){
   for(float size:{16.f,21.f,28.f}){
@@ -720,7 +828,7 @@ struct NativeTest {
   WNDCLASSW cls{};cls.lpfnWndProc=App::procedure;cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=L"MiniLyrics.OptimizationTest";RegisterClassW(&cls);
   a.hwnd=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"Isolated optimization checks",WS_POPUP,-30000,-30000,600,240,nullptr,nullptr,cls.hInstance,&a);
   require(a.hwnd!=nullptr,"create offscreen production-procedure window");a.geometry();a.renderVisible=true;
-  a.background.mode=1;a.playing=true;a.valid=true;a.cover.width=a.cover.height=2;
+  a.background.mode=SoftLightBackgroundMode;a.playing=true;a.valid=true;a.cover.width=a.cover.height=2;
   a.cover.pixels={30,60,220,255,150,20,80,255,80,180,30,255,180,100,20,255};
   ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);
   auto calls=a.renderCalls;ValidateRect(a.hwnd,nullptr);
@@ -730,7 +838,36 @@ struct NativeTest {
   require(a.fluid.gpuReady(),a.fluid.gpuError.c_str());
   metrics["sharedTexture"]=a.fluid.sharedOutput()!=nullptr;
   std::cout<<"Background path: "<<(a.fluid.sharedOutput()?"shared":"readback")<<" flip="<<a.target.flip()<<" hardware="<<a.hardware<<"\n";
-  if(a.fluid.sharedOutput())compareBackgroundPaths(a.target.get());
+  if(a.target.flip())for(int mode:{4,5,7}){
+   FluidBackground field,reference;
+   BackgroundSettings style;style.mode=mode;
+   std::vector<uint8_t> cover={30,60,220,255,150,20,80,255,80,180,30,255,180,100,20,255};
+   field.setCover(cover,2,2,0);reference.setCover(cover,2,2,0);
+   int worst=0;
+   for(int ms:{0,25,75,125,250,325,500,600,649,650,3000,12000}){
+    field.prepare(style,ms,ms,a.target.get());reference.prepare(style,ms,ms);
+    require(field.sharedOutput()&&field.pixels.empty(),field.gpuError.c_str());
+    auto actual=readBackgroundPixels(a.target.get(),field);
+    for(size_t i=0;i<actual.size();++i)worst=std::max(worst,std::abs(int(actual[i])-reference.pixels[i]));
+   }
+   auto* texture=field.sharedOutput();
+   for(unsigned w:{360u,540u,720u,900u,360u}){
+    field.setSize(float(w),130);
+    field.prepare(style,12000,12000,a.target.get());
+    require(field.sharedOutput()==texture,"resize reuses GPU texture");
+    const auto size=field.sharedOutput()->GetPixelSize();
+    require(size.width==192&&size.height==72,"fixed size");
+    const auto actual=readBackgroundPixels(a.target.get(),field);
+    std::vector<BYTE> expected;
+    field.softLight.draw(size.width,size.height,float(w),130,12000,12000,expected,backgroundMotion(mode));
+    for(size_t i=0;i<actual.size();++i)worst=std::max(worst,std::abs(int(actual[i])-expected[i]));
+   }
+   std::cout<<"Soft light GPU max byte error: "<<worst<<std::endl;
+   require(worst<=1,"GPU matches soft light reference");
+   field.releaseGpu();
+   require(field.prepare(style,12000,12000)&&field.pixels==reference.pixels,"target loss restores CPU output");
+   require(field.prepare(style,12000,12000,a.target.get())&&field.sharedOutput(),"restore GPU in same bucket");
+  }
   metrics["batchedUpdates"]=3;metrics["batchPaints"]=int(a.renderCalls-calls);
   auto brush=a.graphics.brush.get();auto cover=a.graphics.cover.get();auto bitmap=a.graphics.background.get();auto bitmapBrush=a.graphics.backgroundBrush.get();
   auto image=std::make_unique<CoverData>();image->epoch=a.coverEpoch;image->width=image->height=2;image->pixels=std::vector<BYTE>(16,255);a.onCover(std::move(image));
@@ -755,14 +892,14 @@ struct NativeTest {
    a.setThrough(through);a.update();UpdateWindow(a.hwnd);
    require(a.error.empty()&&a.through==through&&a.target,"pass-through toggles preserve presentation");
   }
-  Json mode=Json::obj();mode["mode"]=SoftLightBackgroundMode;
+  Json mode=Json::obj();mode["mode"]=0;
   a.readBackground(mode);a.update();UpdateWindow(a.hwnd);
-  require(!a.fluid.gpuReady()&&!a.graphics.sharedBackground&&!a.fluid.pixels.empty(),"soft light releases Lyricify resources");
-  mode["mode"]=2;a.readBackground(mode);a.update();UpdateWindow(a.hwnd);
-  require(a.fluid.gpuReady()&&a.error.empty(),"Lyricify resumes after soft light");
+  require(!a.fluid.gpuReady()&&!a.graphics.sharedBackground,"static gradient releases GPU resources");
+  mode["mode"]=4;a.readBackground(mode);a.update();UpdateWindow(a.hwnd);
+  require(a.fluid.gpuReady()&&a.error.empty(),"soft light resumes after gradient");
   a.finishDraw(D2DERR_RECREATE_TARGET);UpdateWindow(a.hwnd);
   require(a.target&&a.error.empty()&&a.fluid.gpuReady(),"recreate target restores background and graphics");
-  FluidBackground fallback;fallback.failed=true;fallback.gpuError="isolated device failure";BackgroundSettings settings;settings.mode=1;
+  FluidBackground fallback;fallback.softFailed=true;fallback.gpuError="isolated device failure";BackgroundSettings settings;
   fallback.prepare(settings,0,0);auto first=fallback.pixels;fallback.prepare(settings,1000,1000);
   require(!fallback.gpuReady()&&fallback.gpuError=="isolated device failure"&&fallback.pixels!=first,"known GPU failure uses the persistent CPU fallback");
   auto revision=fallback.revision;require(!fallback.prepare(settings,1000,1000)&&fallback.revision==revision,"fallback also reuses a cached frame");
@@ -774,14 +911,13 @@ struct NativeTest {
   // and actual capture-based live resize with a frozen/resumed background.
   Fixture f;auto&a=f.a;f.lines();f.layout(10);a.background={};
   require(a.background.fps==60,"new background default is 60 FPS");
-  a.background.mode=1; // Keep testing the original GPU resize path.
   FluidBackground cached;
   Json metrics=Json::obj();metrics["rates"].kind=Json::Array;
   for(int rate:{10,15,30,45,60}){
    Json options=Json::obj();options["fps"]=rate;a.readBackground(options);f.interval(21000);expectNear(a.framePeriod,1000./rate,"requested background rate reaches the scheduler");
    auto before=cached.revision;
    for(int i=0;i<60;i++)cached.prepare(a.background,i*1000./60,i*1000./60);
-   require(cached.gpuReady(),cached.gpuError.c_str());require(cached.revision-before==unsigned(rate),"independent texture rate matches each configured limit");
+   require(!cached.pixels.empty(),"offscreen frame available");require(cached.revision-before==unsigned(rate),"independent texture rate matches each configured limit");
    metrics["rates"].array.push_back(rate);
   }
   DestroyWindow(a.hwnd);a.hwnd=nullptr;a.renderVisible=false;
@@ -811,12 +947,13 @@ struct NativeTest {
   SetWindowPos(a.hwnd,nullptr,0,0,700,192,SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS);
   require(a.lineBuildCalls==sameHeightBuilds,"same-height width resize reuses all cached lyric layouts");
   SetWindowPos(a.hwnd,nullptr,0,0,700,210,SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS);
-  FluidBackground retained;retained.setSize(a.width,a.height);retained.prepare(a.background,a.backgroundClock.time(a.animationWall()),phase);
+  FluidBackground retained;retained.setSize(a.width,a.height);retained.prepare(a.background,a.backgroundClock.time(a.animationWall()),phase,a.target.get());
+  require(retained.gpuReady(),"resize reference uses the same hardware path");
   auto cover=std::make_unique<CoverData>();cover->epoch=a.coverEpoch;cover->width=cover->height=2;cover->pixels={20,50,220,255,20,50,220,255,20,50,220,255,20,50,220,255};a.onCover(std::move(cover));UpdateWindow(a.hwnd);
   require(a.fluid.revision==revision&&readBackgroundPixels(a.target.get(),a.fluid)==frozen,"artwork arriving during resize waits without replacing the displayed background");
   a.message(WM_LBUTTONUP,0,0);require(!a.resizing&&GetCapture()!=a.hwnd&&a.backgroundClock.running,"release capture resumes normal background scheduling");
   UpdateWindow(a.hwnd);require(a.fluid.revision==revision+1&&readBackgroundPixels(a.target.get(),a.fluid)!=frozen,"final dimensions generate one updated background after release");
-  require(readBackgroundPixels(a.target.get(),a.fluid)==retained.pixels,"queued artwork starts its crossfade from retained artwork after resize");
+  require(readBackgroundPixels(a.target.get(),a.fluid)==readBackgroundPixels(a.target.get(),retained),"queued artwork starts its crossfade from retained artwork after resize");
   double resumed=a.backgroundClock.position(a.animationWall());a.testWallMs+=100;a.update();UpdateWindow(a.hwnd);require(a.backgroundClock.position(a.animationWall())>resumed&&a.fluid.revision>revision+1,"background motion continues after resizing");
   // Capture loss uses the same completion path, including a paused player.
   a.playing=false;a.update();UpdateWindow(a.hwnd);a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(695,205));
@@ -924,7 +1061,7 @@ struct NativeTest {
   if(!directory.empty()){
    a.settingsPath=(directory/"no-op-settings.json").wstring();{std::ofstream settings(directory/"no-op-settings.json");settings<<"unchanged";}
    Json background=a.backgroundState();background["type"]="background";a.receive(background);std::ifstream saved(directory/"no-op-settings.json");std::string content((std::istreambuf_iterator<char>(saved)),{});unchanged=unchanged&&content=="unchanged"&&!GetUpdateRect(a.hwnd,nullptr,FALSE);
-   background["mode"]=3;a.receive(background);require(a.background.mode==3&&GetUpdateRect(a.hwnd,nullptr,FALSE),"changed background still applies and invalidates");a.background.mode=0;
+   background["mode"]=a.background.mode?0:4;a.receive(background);require(a.background.mode==background["mode"].n()&&GetUpdateRect(a.hwnd,nullptr,FALSE),"changed background still applies and invalidates");a.background.mode=0;
   }
   metrics["unchangedSettingsSkipped"]=unchanged;
   bool visiblePixels=true;
@@ -1009,7 +1146,7 @@ struct NativeTest {
   a.hwnd=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"Isolated move checks",WS_POPUP,-30000,-30000,600,240,nullptr,nullptr,cls.hInstance,&a);
   require(a.hwnd!=nullptr,"create production-procedure move window");ShowWindow(a.hwnd,SW_SHOWNOACTIVATE);
   Line line;line.time=0;line.duration=60000;line.text=L"Moving lyric";line.words={{line.text,0,60000}};a.lines={line};a.layoutDirty=true;
-  a.testWall=false;a.freezePlayback=false;a.position=1000;a.anchor=nowMs();a.playing=a.valid=true;a.fps=60;a.background.mode=2;a.background.fps=60;a.coverSince=-1000;
+  a.testWall=false;a.freezePlayback=false;a.position=1000;a.anchor=nowMs();a.playing=a.valid=true;a.fps=60;a.background.mode=SoftLightBackgroundMode;a.background.fps=60;a.coverSince=-1000;
   a.cover.width=a.cover.height=2;a.cover.pixels={30,60,220,255,150,20,80,255,80,180,30,255,180,100,20,255};a.fluid.setCover(a.cover.pixels,2,2,0,true);
   a.update();UpdateWindow(a.hwnd);require(a.error.empty()&&a.frameArmed,"initial animation is ready");
   // Like the native modal move loop, dispatch window messages without servicing
@@ -1092,7 +1229,7 @@ struct NativeTest {
   }
   std::cout<<"PASS: hover rearming, cover caption dragging, menu saves and paused device recovery\n";
  }
- static void regressions(const std::filesystem::path&directory,bool includeGpu,bool offline=false){
+ static void regressions(const std::filesystem::path&directory,bool offline=false){
   windowRecovery(directory);
   struct Sockets {Sockets(){WSADATA data{};require(WSAStartup(MAKEWORD(2,2),&data)==0,"initialize regression sockets");}~Sockets(){WSACleanup();}} sockets;
   // 1. Bridge fragmented WebSocket text frames, interleaved ping, and concurrent send/stop.
@@ -1240,25 +1377,7 @@ struct NativeTest {
    a.message(WM_GETMINMAXINFO,0,reinterpret_cast<LPARAM>(&mmi));
    require(mmi.ptMinTrackSize.x==540&&mmi.ptMinTrackSize.y==195,"WM_GETMINMAXINFO enforces scaled 360x130 minimum");
   }
-  // 6. Shader cache writes DXBC files and second Renderer loads cleanly (when hardware GPU is available).
-  if(includeGpu){
-   std::filesystem::path base=directory.empty()?std::filesystem::temp_directory_path()/L"MiniLyrics-cache-test":directory/"cache-appdata";
-   std::filesystem::remove_all(base);std::filesystem::create_directories(base);
-   struct EnvGuard {
-    std::wstring prev=env(L"LOCALAPPDATA");
-    ~EnvGuard(){SetEnvironmentVariableW(L"LOCALAPPDATA",prev.empty()?nullptr:prev.c_str());}
-   } envGuard;
-   SetEnvironmentVariableW(L"LOCALAPPDATA",base.wstring().c_str());
-   FluidBackground first,second;BackgroundSettings s;s.mode=1;
-   first.prepare(s,0,0);require(first.gpuReady(),first.gpuError.c_str());
-   auto cacheDir=base/L"MiniLyrics"/L"shader-cache";
-   int dxbcCount=0;for(const auto&entry:std::filesystem::directory_iterator(cacheDir))if(entry.path().extension()==L".dxbc")++dxbcCount;
-   require(dxbcCount==8,"all 8 Lyricify shaders cached as DXBC");
-   second.prepare(s,0,0);require(second.gpuReady()&&second.pixels==first.pixels,"cached DXBC shaders load and render identically");
-   FluidBackground permanent;permanent.failed=true;permanent.gpuError="pinned";
-   permanent.prepare(s,0,0);require(!permanent.gpuReady()&&permanent.gpuError=="pinned","permanent failure stays on CPU fallback");
-  }
-  // 7. StaticPreview -> first valid clock snaps alpha immediately without dipping to 0.4.
+  // 6. StaticPreview -> first valid clock snaps alpha immediately without dipping to 0.4.
   {
    Fixture f;auto&a=f.a;a.makeFormat(a.metaFormat,11.5f,DWRITE_FONT_WEIGHT_NORMAL);a.translation=true;
    Json track=Json::obj();track["type"]="track";track["id"]="preview-snap";track["title"]="Snap";a.receive(track);
@@ -1271,7 +1390,7 @@ struct NativeTest {
    expectNear(a.group(0).mainAlpha.value(a.motionNow()),1.f,"first valid clock snaps row 0 mainAlpha to 1.0");
    expectNear(a.group(0).subAlpha.value(a.motionNow()),.8f,"first valid clock snaps row 0 subAlpha to 0.8");
   }
-  std::cout<<"PASS: "<<(offline?"":"fragmented WS/concurrency, ")<<"minimized save, ping recovery, untimed wheel, min-track size, preview snap"<<(includeGpu?" and shader cache":"")<<"\n";
+  std::cout<<"PASS: "<<(offline?"":"fragmented WS/concurrency, ")<<"minimized save, ping recovery, untimed wheel, min-track size, preview snap"<<"\n";
  }
  static void modernEffects(){
   // 1. Offscreen 1.0-scale RowTexture eliminates zoom=1.0 hinting jump and reuses textures.
@@ -1951,9 +2070,9 @@ struct NativeTest {
   if(includeGpu)movingFrames(directory);
   wordScrolling(directory);
   if(includeGpu){resizeRendering(directory);optimizations(directory);}
-  regressions(directory,includeGpu,offline);
+  regressions(directory,offline);
   std::cout<<"PASS: "<<checks<<" native checks ("<<(offline?"offline":includeGpu?"all":"ci")<<" suite)\n";
  }
 };
 int NativeTest::checks=0;
-int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"effects")==0)NativeTest::focusedEffects();else if(argc>2&&std::strcmp(argv[2],"paused-browse")==0)NativeTest::pausedBrowse();else if(argc>2&&std::strcmp(argv[2],"viewport")==0)NativeTest::viewportRows();else if(argc>2&&std::strcmp(argv[2],"lyric-state")==0)NativeTest::lyricStates();else if(argc>2&&std::strcmp(argv[2],"startup")==0)NativeTest::startupPreview();else if(argc>2&&std::strcmp(argv[2],"browse")==0)NativeTest::browseBoundary();else if(argc>2&&std::strcmp(argv[2],"font")==0)NativeTest::fontSizes(directory);else if(argc>2&&std::strcmp(argv[2],"flight")==0)NativeTest::seekFlights(directory);else if(argc>2&&std::strcmp(argv[2],"cleanup")==0)NativeTest::cleanup(directory);else if(argc>2&&std::strcmp(argv[2],"prelude")==0){NativeTest::startupPreview();NativeTest::preludeRows(directory);NativeTest::interludes(directory);}else if(argc>2&&std::strcmp(argv[2],"moving")==0)NativeTest::movingFrames(directory);else if(argc>2&&std::strcmp(argv[2],"words")==0)NativeTest::wordScrolling(directory);else if(argc>2&&std::strcmp(argv[2],"resize")==0)NativeTest::resizeRendering(directory);else if(argc>2&&std::strcmp(argv[2],"background")==0){NativeTest::backgrounds(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused background checks\n";}else if(argc>2&&std::strcmp(argv[2],"optimization")==0){NativeTest::optimizations(directory);NativeTest::seekFlights(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused optimization checks\n";}else if(argc>2&&std::strcmp(argv[2],"regressions")==0)NativeTest::regressions(directory,true);else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}
+int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"effects")==0)NativeTest::focusedEffects();else if(argc>2&&std::strcmp(argv[2],"paused-browse")==0)NativeTest::pausedBrowse();else if(argc>2&&std::strcmp(argv[2],"viewport")==0)NativeTest::viewportRows();else if(argc>2&&std::strcmp(argv[2],"lyric-state")==0)NativeTest::lyricStates();else if(argc>2&&std::strcmp(argv[2],"startup")==0)NativeTest::startupPreview();else if(argc>2&&std::strcmp(argv[2],"browse")==0)NativeTest::browseBoundary();else if(argc>2&&std::strcmp(argv[2],"font")==0)NativeTest::fontSizes(directory);else if(argc>2&&std::strcmp(argv[2],"flight")==0)NativeTest::seekFlights(directory);else if(argc>2&&std::strcmp(argv[2],"cleanup")==0)NativeTest::cleanup(directory);else if(argc>2&&std::strcmp(argv[2],"prelude")==0){NativeTest::startupPreview();NativeTest::preludeRows(directory);NativeTest::interludes(directory);}else if(argc>2&&std::strcmp(argv[2],"moving")==0)NativeTest::movingFrames(directory);else if(argc>2&&std::strcmp(argv[2],"words")==0)NativeTest::wordScrolling(directory);else if(argc>2&&std::strcmp(argv[2],"resize")==0)NativeTest::resizeRendering(directory);else if(argc>2&&std::strcmp(argv[2],"background")==0){NativeTest::backgrounds(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused background checks\n";}else if(argc>2&&std::strcmp(argv[2],"optimization")==0){NativeTest::optimizations(directory);NativeTest::seekFlights(directory);std::cout<<"PASS: "<<NativeTest::checks<<" focused optimization checks\n";}else if(argc>2&&std::strcmp(argv[2],"regressions")==0)NativeTest::regressions(directory);else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}

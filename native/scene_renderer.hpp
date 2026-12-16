@@ -5,20 +5,20 @@ inline bool App::backgroundPlaying()const{return renderVisible&&background.mode>
 inline bool App::backgroundAnimating()const{return !resizing&&backgroundPlaying();}
 
 inline bool App::backgroundCoverFading(double wall)const{
-  return renderVisible&&!resizing&&background.mode==SoftLightBackgroundMode&&fluid.softLightCoverFading(backgroundClock.time(wall));
+  return renderVisible&&!resizing&&background.mode!=0&&fluid.softLightCoverFading(backgroundClock.time(wall));
  }
 
 inline Json App::backgroundState()const{Json j=Json::obj();j["mode"]=background.mode;j["animated"]=background.animated;j["speed"]=background.speed;j["fps"]=background.fps;return j;}
 
 inline bool App::readBackground(const Json&m){
   auto next=background;
-  if(m["mode"].kind==Json::Number)next.mode=int(clamp(m["mode"].n(),0,SoftLightBackgroundMode));
+  if(m["mode"].kind==Json::Number)next.mode=backgroundMode(m["mode"].n());
   if(m["animated"].kind==Json::Bool)next.animated=m["animated"].b();
   if(m["speed"].kind==Json::Number)next.speed=clamp(m["speed"].n(),.25,3);
   if(m["fps"].kind==Json::Number)next.fps=backgroundFrameRate(int(m["fps"].n()));
   if(next==background)return false;
-  if(next.mode==0||next.mode==SoftLightBackgroundMode){
-   if(graphics.sharedBackground||!next.mode)graphics.clearBackground();
+  if(next.mode!=background.mode&&!(fluidMode(next.mode)&&fluidMode(background.mode))){
+   graphics.clearBackground();
    fluid.releaseGpu();
   }
   background=next;fluid.invalidate();return true;
@@ -27,19 +27,24 @@ inline bool App::readBackground(const Json&m){
 inline void App::prepareBackground(ID2D1RenderTarget* live){
   if(!background.mode)return;
   // Freeze during live sizing. Render once at the final dimensions.
-  if(resizing&&live&&graphics.background)return;
+  if(resizing&&live&&(graphics.background||graphics.breathing))return;
   const double wall=animationWall();
   fluid.setSize(width,height);
   fluid.prepare(background,backgroundClock.time(wall),backgroundClock.position(wall),
-                live&&backgroundAnimating(),target.flip()?live:nullptr);
+                target.flip()?live:nullptr);
  }
 
 inline void App::drawBackground(Graphics&g,const D2D1_ROUNDED_RECT&card){
   if(background.mode==0){g.target->FillRoundedRectangle(card,g.gradient.get());return;}
   // Offscreen captures use their own software target.
   if(g.target!=target.get())prepareBackground(nullptr);
+  if(background.mode==BreathingBackgroundMode){
+   g.drawBreathing(card,fluid.gradient,width,height);
+   return;
+  }
   g.bindBackground(fluid);
-  g.backgroundBrush->SetTransform(D2D1::Matrix3x2F::Scale(width/FluidBackground::width,height/FluidBackground::height));g.target->FillRoundedRectangle(card,g.backgroundBrush.get());
+  const auto size=g.background->GetSize();
+  g.backgroundBrush->SetTransform(D2D1::Matrix3x2F::Scale(width/size.width,height/size.height));g.target->FillRoundedRectangle(card,g.backgroundBrush.get());
  }
 
 inline void App::drawLyricGlowsAt(Graphics&g,double time,double now){

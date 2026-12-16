@@ -27,7 +27,7 @@
   }
   const normalizeOffset=value=>Math.max(-10000,Math.min(10000,Math.round(C.finite(value))));
   const normalizeChoice=(value,min,max,fallback=0)=>
-    typeof value==='number'&&Number.isInteger(value)&&value>=min&&value<=max?value:fallback;
+    Number.isInteger(value)&&value>=min&&value<=max?value:fallback;
   try{
     offset=normalizeOffset(plugin.getConfig?.('lyricOffset',0));
     curve=normalizeChoice(plugin.getConfig?.('lyricCurve',0),0,4,0);
@@ -67,16 +67,24 @@
   let fontSize=21;try{fontSize=normalizeFontSize(plugin.getConfig?.('fontSize',21));}catch{}
   function sendFont(){send({type:'font',size:fontSize});}
   function changeFontSize(value){fontSize=normalizeFontSize(value);saveConfig('fontSize',fontSize);sendFont();}
-  const backgroundRenderer='soft-light-v1';
+  const backgroundRenderer='soft-light-v2',defaultBackground=7;
+  const backgroundRates=[10,15,30,45,60];
+  const speedChoices=[[.5,'慢速'],[1,'标准'],[2,'快速']];
+  const backgroundStyles=[[defaultBackground,'自动流动'],[4,'自然流体'],[5,'经典柔光'],[6,'呼吸渐变'],[0,'静态渐变']];
   function normalizeBackground(value){
     const v=value&&typeof value==='object'?value:{},mode=Number(v.mode),speed=Number(v.speed),fps=Number(v.fps);
-    return {mode:Number.isInteger(mode)&&mode>=0&&mode<=4?mode:4,animated:typeof v.animated==='boolean'?v.animated:true,
-      speed:[.5,1,2].includes(speed)?speed:1,fps:[10,15,30,45,60].includes(fps)?fps:60};
+    return {mode:backgroundStyles.some(([id])=>id===mode)?mode:defaultBackground,animated:typeof v.animated==='boolean'?v.animated:true,
+      speed:speedChoices.some(([value])=>speed===value)?speed:1,fps:backgroundRates.includes(fps)?fps:60};
   }
   let background;try{
-    background=normalizeBackground(plugin.getConfig?.('background',{}));
-    if(plugin.getConfig?.('backgroundRenderer','')!==backgroundRenderer){
-      background.mode=4;background.animated=true;
+    const saved=plugin.getConfig?.('background',{});
+    background=normalizeBackground(saved);
+    const retired=[1,2,3].includes(Number(saved?.mode));
+    const revision=plugin.getConfig?.('backgroundRenderer','');
+    if(retired||revision!==backgroundRenderer){
+      if(revision==='soft-light-v1'){
+        if([4,5].includes(background.mode))background.mode=defaultBackground;
+      }else if(!retired){background.mode=defaultBackground;background.animated=true;}
       if(saveConfig('background',{...background}))saveConfig('backgroundRenderer',backgroundRenderer);
     }
   }catch{background=normalizeBackground();}
@@ -104,7 +112,7 @@
     lyricState.mode='waiting';lyricState.error='';lyricState.transport='';
   }
   function resetWindowSong(){
-    resetLyrics();resetLikeState();songInfo=null;song=emptySong();
+    resetLyrics();songInfo=null;song=emptySong();
   }
   const {cancelLyrics,load}=window.MiniLyricsLoader({
     lyrics,lyricState,publishLyrics,refreshStatus,playerFor:()=>player,hasLyrics:()=>!!publishedLyrics
@@ -113,20 +121,19 @@
     if(!stopped&&windowSession)load(song,clearHost);
   }
   function syncSong(){
-    let info;try{info=player?.getCurrentSong?.();}catch{return false;}
-    if(info&&info===songInfo)return true;
-    const next=C.metadata(info);if(!next)return false;
+    let info;try{info=player?.getCurrentSong?.();}catch{return;}
+    if(info&&info===songInfo)return;
+    const next=C.metadata(info);if(!next)return;
     songInfo=info;
-    if(Object.keys(next).every(key=>next[key]===song[key]))return true;
+    if(Object.keys(next).every(key=>next[key]===song[key]))return;
     const newTrack=next.id!==song.id,newLyrics=newTrack||next.lyricId!==song.lyricId||next.lyricUserId!==song.lyricUserId;
     if(newTrack){
       finishSeek(pendingSeek,'cancelled',{resetStart:true});lastSeekId=0;playback.reset();
-      resetClock(0);hostState=null;confirmedLyricCount=null;resetLikeState();
+      resetClock();hostState=null;resetLikeState();
     }
     if(newLyrics)resetLyrics();
     song=next;sendTrack();sendLike(true);
     if(newLyrics)loadLyrics(!newTrack);
-    return true;
   }
   function sendClock(seekState='',regular=false){
     wire?.clock({type:'clock',songId:song.id,position:live(),playing:clock.playing,valid:clock.valid,
@@ -137,20 +144,23 @@
     if(clock.sample.playing===false)return true;
     return performance.now()-Math.max(clock.sample.at,clock.playingSince)<STALE_MS;
   }
-  function readValidTimeline(api){
-    if(!api||api!==player||!song.id)return null;
-    let t;try{t=api.getTimeline?.();}catch{return null;}
-    if(!t||(t.songId&&t.songId!==song.id)||t.currentTime==null||!Number.isFinite(Number(t.currentTime)))return null;
-    return {position:Math.max(0,Number(t.currentTime)),kind:t.source??'progress',duration:Number(t.totalTime)>0?Number(t.totalTime):0,
+  function normalizeTimeline(t){
+    if(!song.id||(t?.songId&&t.songId!==song.id)||t?.currentTime==null)return null;
+    const position=Number(t.currentTime),duration=Number(t.totalTime);
+    if(!Number.isFinite(position))return null;
+    return {position:Math.max(0,position),kind:t.source??'progress',duration:duration>0?duration:0,
       sequence:Number.isFinite(t.sequence)?t.sequence:null};
   }
+  function recoverTimeline(){
+    try{return normalizeTimeline(player?.getTimeline?.());}catch{return null;}
+  }
   function finishSeek(own,outcome,{reason='',resetStart=false}={}){
-    if(!own||pendingSeek!==own)return false;
-    clearTimeout(own.timer);own.timer=null;pendingSeek=null;
-    own.adapter?.cancelSeek?.(own.id,outcome==='failed'?true:resetStart);
+    if(!own||pendingSeek!==own)return;
+    clearTimeout(own.timer);pendingSeek=null;
+    own.adapter?.cancelSeek?.(own.id,outcome==='failed'||resetStart);
     if(outcome==='failed'){
       playback.resetProgress();
-      const now=performance.now(),recovered=readValidTimeline(player);
+      const now=performance.now(),recovered=recoverTimeline();
       if(recovered){
         if(recovered.duration>0)song.duration=recovered.duration;
         clock.position=recovered.position;clock.anchor=now;clock.valid=recovered.kind!=='restore';
@@ -161,23 +171,22 @@
       status=reason+(clock.valid?'，已恢复进度':'，等待实际进度');
       sendClock('failed');
     }
-    return true;
   }
   function acceptTimeline(t,api,playbackStatus){
-    if(api!==player||!song.id||(t?.songId&&t.songId!==song.id)||t?.currentTime==null||!Number.isFinite(Number(t.currentTime)))return false;
-    const next=Math.max(0,Number(t.currentTime)),now=performance.now(),kind=t.source??'progress',actual=kind!=='restore';
-    const nextDuration=Number(t.totalTime)>0?Number(t.totalTime):0;
+    const sample=api===player&&normalizeTimeline(t);
+    if(!sample)return false;
+    const {position:next,kind,duration:nextDuration,sequence:sampleSequence}=sample;
+    const now=performance.now(),actual=kind!=='restore';
     const durationChanged=nextDuration>0&&nextDuration!==song.duration;
     if(durationChanged)song.duration=nextDuration;
     const state=playbackStatus===undefined?api.getPlaybackStatus?.():playbackStatus;
     const discontinuous=!!pendingSeek||!!t.seek||kind!=='progress';
     const nextPlaying=playback.sample(next,now,state,discontinuous);
     const prev=clock.sample;
-    const sampleSequence=Number.isFinite(t.sequence)?t.sequence:null;
     const newSample=sampleSequence!==null&&sampleSequence!==prev?.sequence;
-    const alreadyProcessed=sampleSequence!==null&&sampleSequence===prev?.sequence;
+
     let seekState=pendingSeek?'pending':'';
-    if(pendingSeek&&actual&&!alreadyProcessed){
+    if(pendingSeek&&actual&&(sampleSequence===null||newSample)){
       const elapsed=nextPlaying?Math.max(0,now-pendingSeek.started):0;
       const expected=pendingSeek.target+elapsed;
       // Startup progress after a missed synchronous seek may begin slightly ahead
@@ -193,11 +202,8 @@
           return Math.abs(next-item.target)<=250||Math.abs(next-staleExpected)<=250;
         });
       }
-      const superseded=staleIndex<0&&(pendingSeek.startup
-        ?!!t.seek
-        :(!!t.seek||Math.abs(next-live())>SEEK_TOLERANCE_MS));
       if(staleIndex>=0)pendingSeek.staleTargets.splice(staleIndex,1);
-      else if(newerSample&&(reached||superseded)){finishSeek(pendingSeek,'confirmed');seekState='confirmed';}
+      else if(newerSample&&(reached||t.seek||(!pendingSeek.startup&&Math.abs(next-live())>SEEK_TOLERANCE_MS))){finishSeek(pendingSeek,'confirmed');seekState='confirmed';}
     }
     const snapshotChanged=!prev||newSample||next!==prev.position||nextPlaying!==prev.playing||kind!==prev.kind||seekState==='confirmed';
     if(!snapshotChanged&&!durationChanged)return false;
@@ -210,8 +216,8 @@
     sendClock(seekState,!discontinuous);return true;
   }
   function sample(playbackStatus){
-    if(player)syncSong();
     if(!player)return false;
+    syncSong();
     try{return acceptTimeline(player.getTimeline(),player,playbackStatus);}catch(e){console.debug('[MiniLyrics] 网易云播放器 时间轴暂不可用',e);return false;}
   }
   function seek(ms,requestId,requestSong){
@@ -257,9 +263,8 @@
     const connected=socket?.readyState===1;
     if(api===player){if(connected&&!api)status='等待 网易云播放器';return;}
     detachPlayer?.();detachPlayer=null;playback.reset();
-    const wasPending=pendingSeek;
     player=api;
-    if(wasPending)finishSeek(wasPending,'failed',{reason:'网易云播放器 连接变化，跳转已取消'});
+    finishSeek(pendingSeek,'failed',{reason:'网易云播放器 连接变化，跳转已取消'});
     resetClock(live());
     if(!player){if(connected)status='等待 网易云播放器';sendClock();return;}
     const onTimeline=e=>{if(player!==api)return;syncSong();acceptTimeline(e.detail,api);};
@@ -421,11 +426,14 @@
       detachPlayer?.();detachPlayer=null;player=null;playerAdapter?.dispose();playerAdapter=null;
     }
   }
-  function windowClosed(own,nextStatus='小窗已关闭'){
-    if(!ownsWindow(own))return;
+  function disconnectSocket(){
+    const previous=socket;socket=null;releaseConnection();previous?.close();
+  }
+  function endWindow(nextStatus,requestExit=false){
     windowSession=null;session++;busy=false;clearTimeout(reconnectTimer);reconnectTimer=null;forgetWindow();
     resetWindowSong();
-    const previous=socket;socket=null;releaseConnection();previous?.close();
+    if(requestExit)send({type:'exit'});
+    disconnectSocket();
     status=nextStatus;refreshStatus();
   }
   function bindSocket(ws,own,probeFont){
@@ -449,7 +457,7 @@
     };
     ws.onclose=e=>{
       if(!ownsWindow(own)||socket!==ws)return;
-      if(e?.code===1000&&e?.reason==='host-closed'){windowClosed(own);return;}
+      if(e?.code===1000&&e?.reason==='host-closed'){endWindow('小窗已关闭');return;}
       socket=null;releaseConnection();status='小窗连接中断，等待恢复';refreshStatus();queueReconnect(own);
     };
     own.failures=0;
@@ -457,7 +465,7 @@
     wire.snapshot(()=>{
       if(song.id){
         sendTrack();sendLike(true);
-        if(publishedLyrics)sendLyrics();
+        sendLyrics();
         sendClock();
       }
       if(fontSize!==probeFont)sendFont();
@@ -493,7 +501,7 @@
     reconnectTimer=setTimeout(async()=>{
       reconnectTimer=null;if(!ownsWindow(own)||busy||socket?.readyState===1)return;
       if(await connectWindow(own)||!ownsWindow(own)||busy)return;
-      if(++own.failures>=MAX_RECONNECT_FAILURES)windowClosed(own,'小窗连接失败，请重新打开');
+      if(++own.failures>=MAX_RECONNECT_FAILURES)endWindow('小窗连接失败，请重新打开');
       else queueReconnect(own,2000);
     },delay);
   }
@@ -509,7 +517,7 @@
         const recovered=await connectWindow(previous);
         if(!ownsWindow(previous))return;
         if(recovered){send({type:'show'});return;}
-        windowClosed(previous,'正在重新打开小窗');
+        endWindow('正在重新打开小窗');
         busy=true;refreshShortcut();
       }
       ownSession=++session;
@@ -543,11 +551,8 @@
   }
   function closeWindow(){
     const own=windowSession,connected=socket?.readyState===1;
-    session++;windowSession=null;busy=false;clearTimeout(reconnectTimer);reconnectTimer=null;forgetWindow();
-    resetWindowSong();
-    send({type:'exit'});const previous=socket;socket=null;releaseConnection();previous?.close();
+    endWindow('小窗已关闭',true);
     if(own?.launched&&!connected&&!own.connection)retireWindow(own);
-    status='小窗已关闭';refreshStatus();
   }
   function dispose(){
     // Page reload/unload is temporary bridge loss, not a user close request.
@@ -558,7 +563,7 @@
     shortcutFrame=null;shortcutAnchor=null;
     shortcutButton?.remove();shortcutButton=null;shortcutStyle?.remove();shortcutStyle=null;
     syncWindowUI=null;disposePanel?.();disposePanel=null;
-    const previous=socket;socket=null;releaseConnection();previous?.close();
+    disconnectSocket();
     for(const [target,name,fn]of listeners)target.removeEventListener?.(name,fn);
   }
   plugin.onLoad(()=>{
@@ -589,12 +594,12 @@
     lyricsSection.append(create('h3',null,'歌词'));
     windowSection.append(create('h3',null,'小窗'));
     backgroundSection.append(create('h3',null,'背景'));
-    const fontRange=create('input','ml-range');fontRange.type='range';fontRange.min='14';fontRange.max='36';fontRange.step='1';fontRange.value=String(fontSize);
+    const fontRange=create('input','ml-range');fontRange.type='range';fontRange.min='14';fontRange.max='36';fontRange.step='1';
     fontRange.setAttribute('aria-label','歌词字号滑块');
     const fontInput=makeNumber('miniLyrics-font-size',14,36,1,fontSize,'ml-num-font');
     const syncFontUI=()=>{
       fontInput.value=String(fontSize);fontRange.value=String(fontSize);
-      const pct=Math.max(0,Math.min(100,(fontSize-14)/22*100));
+      const pct=(fontSize-14)/22*100;
       fontRange.style.background=`linear-gradient(to right,var(--ml-accent) ${pct}%,var(--ml-track) ${pct}%)`;
     };
     syncFontUI();
@@ -642,13 +647,12 @@
     addRow(lyricsSection,'显示翻译',translationInput,{labelFor:translationInput.id});
     addRow(windowSection,'窗口置顶',topInput,{labelFor:topInput.id});
     addRow(windowSection,'小窗帧率',[fpsInput,fpsSeg.group],{labelFor:fpsInput.id});
-    const mode=makeSelect('miniLyrics-background-mode',[[4,'柔光流体'],[0,'现有渐变'],[1,'Lyricify · 标准'],[2,'Lyricify · 明显流动'],[3,'Lyricify · 暗色']],background.mode);
+    const mode=makeSelect('miniLyrics-background-mode',backgroundStyles,background.mode);
     const animated=makeSwitch('miniLyrics-background-animated',background.animated);
-    const speedChoices=[[.5,'慢速'],[1,'标准'],[2,'快速']];
     const speed=makeSelect('miniLyrics-background-speed',speedChoices,background.speed);
     const speedSeg=makeSegmented(speed,speedChoices);
-    const rate=makeSelect('miniLyrics-background-fps',[[10,'10 FPS'],[15,'15 FPS'],[30,'30 FPS'],[45,'45 FPS'],[60,'60 FPS（默认）']],background.fps);
-    const rateSeg=makeSegmented(rate,[[10,'10'],[15,'15'],[30,'30'],[45,'45'],[60,'60']]);
+    const rate=makeSelect('miniLyrics-background-fps',backgroundRates.map(n=>[n,n+' FPS'+(n===60?'（默认）':'')]),background.fps);
+    const rateSeg=makeSegmented(rate,backgroundRates.map(n=>[n,String(n)]));
     const refreshControls=()=>{animated.disabled=background.mode===0;speed.disabled=rate.disabled=background.mode===0||!background.animated;speedSeg.sync();rateSeg.sync();};
     mode.onchange=()=>{changeBackground({mode:Number(mode.value)});refreshControls();};
     animated.onchange=()=>{changeBackground({animated:animated.checked});refreshControls();};
