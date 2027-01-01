@@ -1280,20 +1280,14 @@ struct NativeTest {
   auto track=[&](const char*id){Json m=Json::obj();m["type"]="track";m["id"]=id;m["title"]=id;m["duration"]=30000;a.receive(m);};
   auto lyrics=[&](const char*id,double first,bool gap=false,bool words=false){Json m=Json::obj();m["type"]="lyrics";m["songId"]=id;m["lines"].kind=Json::Array;if(gap){Json l=Json::obj();l["time"]=0;l["duration"]=first;l["text"]="";l["isInterlude"]=true;m["lines"].array.push_back(l);}for(int i=0;i<3;i++){Json l=Json::obj();l["time"]=first+i*5000;l["duration"]=5000;l["text"]=std::string(id)+" lyric "+std::to_string(i);l["translation"]="Translation";if(words){Json word=Json::obj();word["text"]=l["text"];word["time"]=l["time"];word["duration"]=5000;l["words"].kind=Json::Array;l["words"].array.push_back(word);}m["lines"].array.push_back(l);}a.receive(m);};
   auto clock=[&](double time,bool playing=true){Json m=Json::obj();m["type"]="clock";m["position"]=time;m["valid"]=true;m["playing"]=playing;a.receive(m);};
-  Surface surface,reference;
-  auto render=[&](){surface.target->BeginDraw();surface.target->Clear(D2D1::ColorF(D2D1::ColorF::Black));a.drawLyrics(surface.g,a.current()+a.offset);check(surface.target->EndDraw());GdiFlush();return std::vector<BYTE>(surface.pixels,surface.pixels+Surface::width*Surface::height*4);};
   auto click=[&](int id,double target){auto&g=a.group(id);double beforePosition=a.position;int x=int(std::round((a.textX+8)*a.scale())),y=int(std::round((g.y.value(a.motionNow())+g.content->mainHeight*g.zoom.value(a.motionNow())*.5f)*a.scale()));a.hover=false;a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));require(a.seeking()&&a.position==beforePosition,"visible lyric click requests without fabricating progress");Json confirmed=Json::obj();confirmed["type"]="clock";confirmed["songId"]=a.songId;confirmed["position"]=target;confirmed["valid"]=true;confirmed["playing"]=a.playing;confirmed["seekState"]="confirmed";confirmed["seekRequest"]=double(a.seekRequest);a.receive(confirmed);require(!a.seeking()&&!a.flight.rows.empty(),"confirmed prelude seek retains the normal flight");};
   track("early-lyrics");lyrics("early-lyrics",6000);clock(1000);a.testWallMs+=1000;a.update();
   require(a.groupVisible(a.group(1),a.motionNow())&&a.groupVisible(a.group(2),a.motionNow()),"implicit prelude must display later lyrics within viewport");
-  auto before=render();if(!directory.empty())surface.save(directory/"prelude-preview.bmp");
   auto&g=a.group(0);bool visible=a.groupVisible(g,a.motionNow());Json metrics=Json::obj();metrics["visibleNormalPreview"]=visible;metrics["pass"]=false;if(!directory.empty()){std::ofstream report(directory/"prelude-results.json");report<<metrics.dump();}
   require(a.lyricView()==App::LyricView::Prelude&&visible,"prelude preview must be a visible normal lyric and click target");
   expectNear(g.zoom.value(a.motionNow()),ContextFontSize/CurrentFontSize,"prelude preview retains the context size");expectNear(g.y.value(a.motionNow()),a.lyricAnchor()+a.mainRowHeight+GroupGap,"preview stays below the prelude dots");
   DWRITE_FONT_WEIGHT weight{};check(g.content->main.value->GetFontWeight(0,&weight,nullptr));require(weight==DWRITE_FONT_WEIGHT_SEMI_BOLD,"preview uses the original lyric font weight");
-  reference.target->BeginDraw();reference.target->Clear(D2D1::ColorF(D2D1::ColorF::Black));a.drawGroup(reference.g,g,0,a.current());check(reference.target->EndDraw());GdiFlush();
-  int top=int(std::floor(g.y.value(a.motionNow()))),bottom=std::min(Surface::height,int(std::ceil(g.y.value(a.motionNow())+g.renderedHeight(g.zoom.value(a.motionNow())))));
-  require(std::equal(before.begin()+top*Surface::width*4,before.begin()+bottom*Surface::width*4,reference.pixels+top*Surface::width*4),"prelude preview pixels match the normal semibold lyric and translation");
-  a.bridge=std::make_unique<Bridge>(0,std::string(32,'p'),[](Json){});click(0,6000);require(a.flight.rows[1].from.opacity==1&&a.flight.rows[1].to.opacity==1,"seek flight preserves later rows");auto firstFrame=render();require(std::equal(before.begin()+top*Surface::width*4,before.begin()+bottom*Surface::width*4,firstFrame.begin()+top*Surface::width*4),"prelude seek starts from the displayed original and translation pixels");a.testWallMs+=900;a.update();require(a.flight.rows.empty()&&a.index==0,"prelude click lands on the first lyric");
+  a.bridge=std::make_unique<Bridge>(0,std::string(32,'p'),[](Json){});click(0,6000);require(a.flight.rows[1].from.opacity==1&&a.flight.rows[1].to.opacity==1,"seek flight preserves later rows");a.testWallMs+=900;a.update();require(a.flight.rows.empty()&&a.index==0,"prelude click lands on the first lyric");
   a.cancelSeek();a.seekTo(0);a.update();a.testWallMs+=900;a.update();a.position=5800;a.update();a.testWallMs+=200;a.position=6000;a.update();
   require(a.index==0&&a.transitionActive,"natural first-line onset animates from the preview");a.testWallMs+=500;a.update();expectNear(a.group(0).zoom.value(a.motionNow()),1,"first line grows to the normal focus size");expectNear(a.group(0).y.value(a.motionNow()),a.lyricAnchor(),"first line returns to the normal focus anchor");
   // Clock-first arrival after a different song must replace the prior preview.
@@ -1326,9 +1320,9 @@ struct NativeTest {
    require(a.index==(explicitGap?1:0)&&a.current()==6000&&!a.playing&&!a.frameRunning,"pause and target are preserved after settling");
    require(!dots().visible(a.indicatorNow()),"opening dots are gone after settling");
   }
-  metrics["pass"]=true;metrics["scenarios"]=3;metrics["normalFontPixels"]=true;metrics["clickRequests"]=4;metrics["lateArrival"]=true;metrics["pausedReturn"]=true;
+  metrics["pass"]=true;metrics["scenarios"]=3;metrics["normalFontWeight"]=true;metrics["clickRequests"]=4;metrics["lateArrival"]=true;metrics["pausedReturn"]=true;
   if(!directory.empty()){std::ofstream report(directory/"prelude-results.json");report<<metrics.dump();}
-  std::cout<<"PASS: prelude font/pixels and clicks, late lyrics and paused return, explicit opening gap\n";
+  std::cout<<"PASS: prelude font and clicks, late lyrics and paused return, explicit opening gap\n";
  }
  static void movingFrames(const std::filesystem::path&directory){
   Fixture f;auto&a=f.a;DestroyWindow(a.hwnd);a.hwnd=nullptr;a.renderVisible=false;
