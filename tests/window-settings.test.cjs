@@ -118,3 +118,63 @@ test('configuration write failures still allow live edits and host-initiated upd
   assert.deepEqual(warnings.map(args=>args[1]),['windowTranslation','windowTop','windowFps','windowTranslation','windowTop']);
  }finally{f.dispose();}
 });
+
+test('opacity previews, commits, retains its value when off and follows native changes',async()=>{
+ const f=fixture();
+ try{
+  const root=f.config(),range=findControl(root,'miniLyrics-opacity'),enabled=findControl(root,'miniLyrics-opacity-enabled');
+  await f.open();
+  assert.deepEqual([range.min,range.max,range.value,enabled.checked],['10','100','100',false]);
+  range.value='10';range.oninput();
+  assert.deepEqual(f.sent.at(-1),{type:'opacity-preview',opacity:10});
+  assert.equal(f.savedConfig.windowOpacity,undefined);
+  range.onchange();
+  assert.deepEqual(messages(f).at(-1),{type:'window',opacity:10,opacityEnabled:true});
+  toggle(enabled,false);
+  assert.equal(f.savedConfig.windowOpacity,10);
+  f.hostMessage({type:'window-state',opacity:75,opacityEnabled:true});
+  assert.deepEqual([range.value,enabled.checked],['75',true]);
+ }finally{f.dispose();}
+});
+
+test('playback time is opt-in and stays in sync with the native menu',async()=>{
+ const f=fixture();
+ try{
+  const time=findControl(f.config(),'miniLyrics-show-time');
+  await f.open();
+  assert.equal(time.checked,false);
+  toggle(time,true);
+  assert.deepEqual(messages(f).at(-1),{type:'window',showTime:true});
+  f.hostMessage({type:'window-state',showTime:false});
+  assert.equal(time.checked,false);
+  assert.equal(f.savedConfig.windowShowTime,false);
+ }finally{f.dispose();}
+});
+
+test('guide remembers collapse and only welcomes until acknowledged',async()=>{
+ const f=fixture();
+ try{
+  const panel=f.config(),toggleGuide=findControl(panel,'miniLyrics-guide-toggle');
+  assert.equal(toggleGuide.attributes['aria-expanded'],'true');
+  toggleGuide.onclick();
+  assert.equal(f.savedConfig.guideCollapsed,true);
+  assert.equal(findControl(f.config(),'miniLyrics-guide').hidden,true);
+  const doc=f.context.document,create=doc.createElement;
+  let shown=0,dialog=null;
+  doc.body={append:node=>{dialog=node;}};
+  doc.createElement=tag=>Object.assign(create(tag),{
+   showModal(){shown++;},close(){this.onclose();},remove(){},focus(){},replaceWith(node){this.replaced=node;}
+  });
+  await f.open();
+  assert.equal(shown,1);
+  assert.equal(dialog.id,'miniLyrics-welcome');
+  const [more,done]=dialog.children[2].children;
+  more.onclick();
+  assert.ok(dialog.children[1].replaced.children[1].innerHTML.includes('<svg'));
+  done.onclick();
+  assert.equal(f.savedConfig.guideSeen,true);
+  f.closeSocket({code:1000,reason:'host-closed'});
+  await f.open();
+  assert.equal(shown,1);
+ }finally{f.dispose();}
+});

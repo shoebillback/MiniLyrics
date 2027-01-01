@@ -36,12 +36,12 @@
     wordMode=normalizeChoice(plugin.getConfig?.('lyricWordMode',0),0,1,0);
   }catch{}
   function sendStyle(){send({type:'style',curve,stagger,wordMode});}
-  const windowDefaults={translation:true,top:true,fps:60};
-  const windowConfigKeys={translation:'windowTranslation',top:'windowTop',fps:'windowFps'};
+  const windowDefaults={showTime:false,opacity:100,opacityEnabled:false,translation:true,top:true,fps:60};
+  const windowConfigKeys={showTime:'windowShowTime',opacity:'windowOpacity',opacityEnabled:'windowOpacityEnabled',translation:'windowTranslation',top:'windowTop',fps:'windowFps'};
   const windowFields=Object.keys(windowConfigKeys);
   const windowSettings={};
   let syncWindowUI=null,disposePanel=null;
-  const validWindowSetting=(field,value)=>field==='fps'?value===30||value===60:typeof value==='boolean';
+  const validWindowSetting=(field,value)=>field==='opacity'?Number.isInteger(value)&&value>=10&&value<=100:field==='fps'?value===30||value===60:typeof value==='boolean';
   const windowSetting=field=>windowSettings[field]??windowDefaults[field];
   for(const field of windowFields){
     try{
@@ -434,6 +434,26 @@
     disconnectSocket();
     status=nextStatus;refreshStatus();
   }
+  let welcome=null;
+  function showWelcome(){
+    if(welcome||!document.body||plugin.getConfig?.('guideSeen',false))return;
+    const dialog=document.createElement('dialog');
+    if(!dialog.showModal)return;
+    dialog.id='miniLyrics-welcome';dialog.setAttribute('aria-label','欢迎使用 MiniLyrics');
+    const title=document.createElement('strong'),actions=document.createElement('div');
+    title.textContent='欢迎使用 MiniLyrics';actions.className='ml-dialog-actions';
+    const more=document.createElement('button'),done=document.createElement('button');
+    more.textContent='更多操作';done.textContent='知道了';
+    const quick=window.MiniLyricsGuide(true);
+    more.onclick=()=>{quick.replaceWith(window.MiniLyricsGuide());more.hidden=true;done.focus();};
+    done.onclick=()=>dialog.close();
+    dialog.onclose=()=>{
+      if(welcome===dialog){welcome=null;saveConfig('guideSeen',true);}
+      dialog.remove();
+    };
+    actions.append(more,done);dialog.append(title,quick,actions);document.body.append(dialog);
+    try{dialog.showModal();welcome=dialog;}catch(e){dialog.remove();throw e;}
+  }
   function bindSocket(ws,own,probeFont){
     // Recover the actual snapshot before initializing the same host again.
     try{attachPlayer();sample();}catch(e){console.debug('[MiniLyrics] 等待播放状态恢复',e);}
@@ -471,6 +491,7 @@
       send({type:'window',...windowSettings});
     });
     status='已连接';tick();
+    try{showWelcome();}catch(e){console.debug('[MiniLyrics] 使用引导',e);}
   }
   function connectWindow(own){
     if(!own.connection){
@@ -565,6 +586,7 @@
     if(shortcutFrame!==null)window.cancelAnimationFrame(shortcutFrame);
     shortcutFrame=null;shortcutAnchor=null;
     shortcutButton?.remove();shortcutButton=null;shortcutStyle?.remove();shortcutStyle=null;
+    welcome?.remove();welcome=null;
     syncWindowUI=null;disposePanel?.();disposePanel=null;
     disconnectSocket();
     for(const [target,name,fn]of listeners)target.removeEventListener?.(name,fn);
@@ -592,6 +614,17 @@
       button('关闭小窗',closeWindow,'miniLyrics-close'),retryLyricsButton);
     statusView=create('p','ml-status');statusView.id='miniLyrics-status';
     el.append(actions,statusView);
+    const guideBox=create('div','ml-section'),guide=window.MiniLyricsGuide();
+    guide.id='miniLyrics-guide';
+    try{guide.hidden=plugin.getConfig?.('guideCollapsed',false)===true;}catch{}
+    const toggleGuide=button('操作指南与快捷键',()=>{
+      guide.hidden=!guide.hidden;
+      toggleGuide.setAttribute('aria-expanded',String(!guide.hidden));
+      saveConfig('guideCollapsed',guide.hidden);
+    },'miniLyrics-guide-toggle','ml-guide-toggle');
+    toggleGuide.setAttribute('aria-controls',guide.id);
+    toggleGuide.setAttribute('aria-expanded',String(!guide.hidden));
+    guideBox.append(toggleGuide,guide);el.append(guideBox);
 
     const lyricsSection=create('section','ml-section'),windowSection=create('section','ml-section'),backgroundSection=create('section','ml-section');
     lyricsSection.append(create('h3',null,'歌词'));
@@ -635,11 +668,44 @@
     addRow(lyricsSection,'逐字高亮',[wordModeInput,wordModeSeg.group],{labelFor:wordModeInput.id});
     const translationInput=makeSwitch('miniLyrics-window-translation',windowSetting('translation'));
     const topInput=makeSwitch('miniLyrics-window-top',windowSetting('top'));
+    const timeInput=makeSwitch('miniLyrics-show-time',windowSetting('showTime'));
+    timeInput.onchange=()=>changeWindowSetting('showTime',timeInput.checked);
+    const opacitySwitch=makeSwitch('miniLyrics-opacity-enabled',windowSetting('opacityEnabled'));
+    const opacityRange=create('input','ml-range');
+    opacityRange.id='miniLyrics-opacity';opacityRange.type='range';
+    opacityRange.min='10';opacityRange.max='100';opacityRange.step='1';
+    const opacityLabel=create('span','ml-opacity-value');
+    opacityLabel.style.minWidth='4ch';
+    let preview=null;
+    function showOpacity(){
+      const value=preview??windowSetting('opacity'),pct=(value-10)/90*100;
+      opacitySwitch.checked=preview!==null||windowSetting('opacityEnabled');
+      opacityRange.value=String(value);
+      opacityLabel.textContent=value+'%';
+      opacityRange.setAttribute('aria-valuetext',value+'%');
+      opacityRange.style.background='linear-gradient(to right,var(--ml-accent) '+pct+'%,var(--ml-track) '+pct+'%)';
+    }
+    showOpacity();
+    opacitySwitch.onchange=()=>changeWindowSetting('opacityEnabled',opacitySwitch.checked);
+    opacityRange.oninput=()=>{
+      preview=Number(opacityRange.value);showOpacity();
+      send({type:'opacity-preview',opacity:preview});
+    };
+    opacityRange.onchange=()=>{
+      const opacity=Number(opacityRange.value);
+      preview=null;
+      storeWindowSetting('opacity',opacity);
+      storeWindowSetting('opacityEnabled',true);
+      send({type:'window',opacity,opacityEnabled:true});
+      showOpacity();
+    };
     const fpsChoices=[[30,'30 FPS'],[60,'60 FPS']];
     const fpsInput=makeSelect('miniLyrics-window-fps',fpsChoices,windowSetting('fps'));
     const fpsSeg=makeSegmented(fpsInput,fpsChoices);
     syncWindowUI=()=>{
+      showOpacity();
       translationInput.checked=windowSetting('translation');
+      timeInput.checked=windowSetting('showTime');
       topInput.checked=windowSetting('top');
       fpsInput.value=String(windowSetting('fps'));
       fpsSeg.sync();
@@ -648,7 +714,10 @@
     topInput.onchange=()=>changeWindowSetting('top',topInput.checked);
     fpsInput.onchange=()=>changeWindowSetting('fps',Number(fpsInput.value));
     addRow(lyricsSection,'显示翻译',translationInput,{labelFor:translationInput.id});
+    addRow(windowSection,'显示播放时间',timeInput,{labelFor:timeInput.id,hint:'显示已播放时间和总时长，鼠标移入时切换为进度条。'});
     addRow(windowSection,'窗口置顶',topInput,{labelFor:topInput.id});
+    addRow(windowSection,'窗口不透明度',[opacityRange,opacityLabel,opacitySwitch],{labelFor:opacityRange.id,hint:'拖动即启用，关闭后保留数值。开启鼠标穿透时自动启用。'});
+    opacitySwitch.setAttribute('aria-label','启用窗口不透明度');
     addRow(windowSection,'小窗帧率',[fpsInput,fpsSeg.group],{labelFor:fpsInput.id});
     const mode=makeSelect('miniLyrics-background-mode',backgroundStyles,background.mode);
     const animated=makeSwitch('miniLyrics-background-animated',background.animated);
@@ -668,7 +737,7 @@
     refreshControls();
     el.append(lyricsSection,windowSection,backgroundSection);
     const footer=create('footer','ml-footer'),links=create('div','ml-links');
-    footer.append(create('p','ml-help','拖动封面移动小窗，右下角缩放。滚轮回看歌词，点击歌词跳转。右键小窗可快捷切换翻译、置顶与鼠标穿透。'),links);
+    footer.append(links);
     for(const [label,url]of [['源码与许可证','https://github.com/shoebillback/MiniLyrics'],['反馈问题','https://github.com/shoebillback/MiniLyrics/issues']]){
       const link=create('a',null,label);link.href=url;
       link.onclick=event=>{event.preventDefault();betterncm.ncm.openUrl(url);};links.append(link);

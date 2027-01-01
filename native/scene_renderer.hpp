@@ -102,6 +102,12 @@ inline void App::drawMeta(Graphics&g,float hoverMix)const{
   }
  }
 
+inline std::wstring playbackTimestamp(long long seconds){
+ auto pair=[](long long n){return (n<10?L"0":L"")+std::to_wstring(n);};
+ auto minutes=seconds>=3600?std::to_wstring(seconds/3600)+L":"+pair(seconds/60%60):std::to_wstring(seconds/60);
+ return minutes+L":"+pair(seconds%60);
+}
+
 inline void App::draw(Graphics&g){
   auto*t=g.target;double time=current()+offset,now=motionNow();
   const float hoverMix=hoverTrack.value(animationWall());
@@ -131,9 +137,28 @@ inline void App::draw(Graphics&g){
   t->PushAxisAlignedClip(D2D1::RectF(textX,viewportTop,width-12,viewportBottom),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   drawLyricsAt(g,time,now);
   t->PopAxisAlignedClip();
+  // Fade the numbers out before the seek rail crosses their baseline.
+  if(showTime&&duration>0&&hoverMix<.5f){
+   const auto total=static_cast<long long>(std::min(duration/1000.,35999999.));
+   const auto elapsed=static_cast<long long>(clamp(current()/1000.,0.,double(total)));
+   if(elapsed!=elapsedSecond){
+    elapsedLayout=layout(playbackTimestamp(elapsed),metaFormat.get());elapsedSecond=elapsed;
+   }
+   if(total!=durationSecond){
+    durationLayout=layout(L"/ "+playbackTimestamp(total),metaFormat.get());durationSecond=total;
+   }
+   const float alpha=1.f-2.f*hoverMix;
+   auto stamp=[&](const Layout&label,float x,float opacity){
+    g.brush->SetColor(D2D1::ColorF(1,1,1,opacity*alpha));
+    t->DrawTextLayout(D2D1::Point2F(x,transport.y-3.f-label.height*.5f),label.value.get(),g.brush.get());
+   };
+   stamp(elapsedLayout,transport.left,.52f);
+   stamp(durationLayout,transport.left+elapsedLayout.width+3.5f,.42f);
+  }
   if(hoverMix>.01f){
-   float y=transport.y;g.brush->SetColor(D2D1::ColorF(.55f,.58f,.69f,hoverMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.right,y),g.brush.get(),3);
-   float ratio=float(dragProgress?dragRatio:duration>0?clamp(current()/duration,0,1):0);g.brush->SetColor(D2D1::ColorF(.91f,.93f,.99f,hoverMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.left+transport.length()*ratio,y),g.brush.get(),3);t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(transport.left+transport.length()*ratio,y),3,3),g.brush.get());
+   const float railMix=showTime&&duration>0?std::max(0.f,2.f*hoverMix-1.f):hoverMix;
+   float y=transport.y;g.brush->SetColor(D2D1::ColorF(.55f,.58f,.69f,railMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.right,y),g.brush.get(),3);
+   float ratio=float(dragProgress?dragRatio:duration>0?clamp(current()/duration,0,1):0);g.brush->SetColor(D2D1::ColorF(.91f,.93f,.99f,railMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.left+transport.length()*ratio,y),g.brush.get(),3);t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(transport.left+transport.length()*ratio,y),3,3),g.brush.get());
    // Transport buttons use vectors, not font glyphs with different baselines.
    float cy=y,previous=transport.previous,next=transport.next,play=transport.play;
    g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));
@@ -147,8 +172,10 @@ inline void App::draw(Graphics&g){
    if(heartGeometry){
     float x=width-106;D2D1_MATRIX_3X2_F transform{};t->GetTransform(&transform);
     t->SetTransform(D2D1::Matrix3x2F::Translation(x,19.f)*transform);
-    if(liked){g.brush->SetColor(D2D1::ColorF(.95f,.33f,.39f,hoverMix));t->FillGeometry(heartGeometry.get(),g.brush.get());}
-    else{g.brush->SetColor(D2D1::ColorF(1,1,1,(likeAvailable?.92f:.35f)*hoverMix));t->DrawGeometry(heartGeometry.get(),g.brush.get(),1.35f);}
+    // Reveal the heart only once the title fade has cleared its left edge.
+    const float heartMix=metaLayout.width+textX<x-9?hoverMix:float(clamp((x-7-metaRightFor(hoverMix))/9,0,1));
+    if(liked){g.brush->SetColor(D2D1::ColorF(.95f,.33f,.39f,heartMix));t->FillGeometry(heartGeometry.get(),g.brush.get());}
+    else{g.brush->SetColor(D2D1::ColorF(1,1,1,(likeAvailable?.92f:.35f)*heartMix));t->DrawGeometry(heartGeometry.get(),g.brush.get(),1.35f);}
     t->SetTransform(transform);
    }
    g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));
@@ -163,7 +190,14 @@ inline void App::draw(Graphics&g){
     t->DrawLine(D2D1::Point2F(x+4.2f,ry-4.2f),D2D1::Point2F(x+4.2f,ry-.8f),g.brush.get(),1.35f);
    }
    g.brush->SetColor(D2D1::ColorF(1,1,1,(top?1.f:.4f)*hoverMix));float x=width-62;t->DrawLine(D2D1::Point2F(x-3,15),D2D1::Point2F(x+3,15),g.brush.get(),2);t->DrawLine(D2D1::Point2F(x,13),D2D1::Point2F(x,25),g.brush.get(),1.5f);
-   g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));x=width-40;t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-4,18,x+4,25),1,1),g.brush.get(),1);t->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,17),3,4),g.brush.get(),1);
+   g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));x=width-40;
+   // Split the pointer outline around the diagonal strike.
+   auto stroke=[&](float a,float b,float c,float d){
+    t->DrawLine(D2D1::Point2F(x+a,19+b),D2D1::Point2F(x+c,19+d),g.brush.get(),1.35f);
+   };
+   stroke(-5,-6,6,-1);stroke(6,-1,3,0);
+   stroke(-5,-6,-1,6);stroke(-1,6,1,2);stroke(1,2,5,6);
+   stroke(-6,6,6,-6);
    x=width-18;t->DrawLine(D2D1::Point2F(x-3,16),D2D1::Point2F(x+3,22),g.brush.get(),1.5f);t->DrawLine(D2D1::Point2F(x+3,16),D2D1::Point2F(x-3,22),g.brush.get(),1.5f);
   }
   g.brush->SetColor(D2D1::ColorF(1,1,1,.2f));t->DrawLine(D2D1::Point2F(width-12,height-3),D2D1::Point2F(width-3,height-12),g.brush.get(),1);

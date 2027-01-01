@@ -1,6 +1,13 @@
 // MiniLyrics shared responsive transport layout. GPL-3.0-or-later.
 #pragma once
 #include <cmath>
+// Closed pointer outline for the independent unlock popup only.
+inline constexpr float PointerStroke=1.2f;
+struct PointerVertex{int x,y;};
+// Quarter-DIP coordinates, traced clockwise from the tip.
+inline constexpr PointerVertex PointerPath[]={
+ {-22,-22},{24,-5},{6,0},{22,16},{16,22},{0,6},{-5,24}
+};
 enum class ControlHit {None,Seek,Previous,Play,Next};
 struct TransportGeometry {
  float left,right,y,previous,play,next;

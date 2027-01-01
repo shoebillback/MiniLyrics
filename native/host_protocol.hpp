@@ -8,7 +8,7 @@ inline Json App::state(const std::string&type,bool accepted){
   j["backgroundBackend"]=fluid.backend(background.mode);j["backgroundGpuReady"]=fluid.gpuReady();
   if(!fluid.gpuError.empty())j["backgroundGpuError"]=fluid.gpuError;
   if(type=="background-state")j["background"]=backgroundState();
-  else if(type=="window-state"){j["translation"]=translation;j["top"]=top;j["fps"]=fps;}
+  else if(type=="window-state"){j["showTime"]=showTime;j["opacity"]=opacity;j["opacityEnabled"]=opacityEnabled;j["translation"]=translation;j["top"]=top;j["fps"]=fps;}
   return j;
  }
 

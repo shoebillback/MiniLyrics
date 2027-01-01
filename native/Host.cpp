@@ -89,6 +89,9 @@ class App : private PlaybackState, private FrameScheduler {
   InvalidateRect(hwnd,nullptr,FALSE);
  }
  Com<IDWriteTextFormat> mainFormat,secondaryFormat,metaFormat;
+ bool showTime=false;
+ Layout elapsedLayout,durationLayout;
+ long long elapsedSecond=-1,durationSecond=-1;
  Layout metaLayout,placeholder;int preludePreview=-1;std::map<int,LyricGroup>groups;InterludeAnimation preludeDots;LyricFlight flight;float secondaryRowHeight=0;
  std::vector<std::shared_ptr<LyricLayout>> lyricLayouts;
  // Keep a small moving window of expensive DirectWrite layouts. Groups
@@ -200,9 +203,9 @@ class App : private PlaybackState, private FrameScheduler {
  void syncHoverTransition(bool snap=false){
   const float target=hoverTarget();
   if(snap||!renderVisible)hoverTrack.snap(target);
-  else hoverTrack.target(target,animationWall(),0,180,2);
+  else hoverTrack.target(target,animationWall(),0,155,2);
  }
- float metaRightFor(float hoverMix)const{return std::max(textX+20.f,mixf(width-12.f,width-MetaHoverRightMargin,hoverMix));}
+ float metaRightFor(float hoverMix)const{if(through&&unlockButton)return width-34.f;return std::max(textX+20.f,mixf(width-12.f,width-MetaHoverRightMargin,hoverMix*(2.f-hoverMix)));}
  int toolbarHit(float x,float y)const{
   if(y<0.f||y>=32.f||x<width-ToolbarLeftInset||x>=width-7.f)return -1;
   return std::min(4,int(std::floor((x-(width-ToolbarLeftInset))/ToolbarSlotStep)));
@@ -357,10 +360,11 @@ class App : private PlaybackState, private FrameScheduler {
  void report(const std::string&type,bool accepted=true,bool detailed=false);
  void command(const std::string&action,double pos=0);
  void focusMainWindow(){if(!ownerProcess.focusMainWindow(hwnd))command("focusMain");}
- void cancelSeek(){seekRequest=0;KillTimer(hwnd,3);}
+ void cancelSeek(bool clearWheel=true){if(clearWheel)cancelWheelSeek();seekRequest=0;KillTimer(hwnd,3);}
  void requestSeek(double target){
+  cancelWheelSeek();
   if(!bridge)return;
-  seekRequest=++seekSerial;
+  pendingTarget=target;seekRequest=++seekSerial;
   SetTimer(hwnd,3,3500,nullptr);
   command("seek",target);
  }
@@ -425,7 +429,47 @@ class App : private PlaybackState, private FrameScheduler {
   TrackMouseEvent(&tracking);
   return previous!=hover;
  }
- void setThrough(bool value){through=value;LONG_PTR style=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);if(value)style|=WS_EX_TRANSPARENT|WS_EX_LAYERED;else style&=~(WS_EX_TRANSPARENT|WS_EX_LAYERED);SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style);if(!applyWindowActivationMode(hwnd,top,through))error="activation-mode-failed";if(value)SetLayeredWindowAttributes(hwnd,0,255,LWA_ALPHA);syncHover();}
+ int opacity=100,opacityWheel=0;
+ bool opacityEnabled=false;
+ HWND hintWindow=nullptr,unlockButton=nullptr;
+ bool unlockHot=false,fadingOut=false;
+ int quietTool=-1,pendingTool=-1,hintTool=-1,seekWheel=0;
+ double pendingTarget=0,hintRatio=-1,fadeStart=0,wheelTarget=-1,wheelOrigin=0;
+ std::wstring hintLabel,hintValue;
+ static constexpr UINT_PTR HintTimer=301,FadeTimer=302,ToolTimer=303,WheelSeekTimer=304;
+ static LRESULT CALLBACK popupProc(HWND,UINT,WPARAM,LPARAM);
+ HWND createPopup(bool button);
+ void paintPopup(HWND,HDC,bool);
+ void positionPopup(HWND,int,int,int,int,int);
+ void syncUnlock();
+ void dismissHint();
+ void showHint(std::wstring,std::wstring,double,int hold=1100,int slot=-1);
+ void trackTool(int);
+ void popupTimer(UINT_PTR);
+ void cancelWheelSeek(){KillTimer(hwnd,WheelSeekTimer);wheelTarget=-1;seekWheel=0;}
+ void applyOpacity(int percent){
+  if(!hwnd)return;
+  const auto old=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
+  auto style=old&~LONG_PTR(WS_EX_TRANSPARENT|WS_EX_LAYERED);
+  if(through)style|=WS_EX_TRANSPARENT;
+  if(through||percent<100)style|=WS_EX_LAYERED;
+  if(style!=old)SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style);
+  if((style&WS_EX_LAYERED)&&!SetLayeredWindowAttributes(hwnd,0,BYTE((percent*255+50)/100),LWA_ALPHA))error="opacity-failed";
+ }
+ void refreshOpacity(){applyOpacity(opacityEnabled?opacity:100);}
+ void setThrough(bool value){
+  bool entering=value&&!through;
+  const bool enable=entering&&!opacityEnabled;
+  through=value;
+  if(enable)opacityEnabled=true;
+  refreshOpacity();
+  if(enable){save();report("window-state");}
+  if(!applyWindowActivationMode(hwnd,top,through))error="activation-mode-failed";
+  syncHover();trackTool(-1);syncUnlock();
+  dismissHint();
+  if(entering&&!unlockButton)showHint(L"已穿透 · 在插件设置中退出",L"",-1,2500);
+  if(!through)quietTool=4; // The unlock button sits over the close slot.
+ }
  void constrain(){RECT rect{};GetWindowRect(hwnd,&rect);if(!MonitorFromRect(&rect,MONITOR_DEFAULTTONULL))SetWindowPos(hwnd,nullptr,int(80*scale()),int(80*scale()),0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);}
  std::string savedPayload;
  std::wstring savedPath;
@@ -437,7 +481,7 @@ class App : private PlaybackState, private FrameScheduler {
   if(!IsIconic(hwnd)){if(!GetWindowRect(hwnd,&rect))return;}
   else if(hasNormalRect){rect=normalWindowRect;rectScale=normalWindowScale;}
   else{float s=positionInPixels?1.f:rectScale;rect={int(std::lround(savedX*s)),int(std::lround(savedY*s)),0,0};rect.right=rect.left+int(std::lround(savedWidth*rectScale));rect.bottom=rect.top+int(std::lround(savedHeight*rectScale));}
-   Json j=Json::obj();j["X"]=int(rect.left);j["Y"]=int(rect.top);j["PositionInPixels"]=true;j["Width"]=(rect.right-rect.left)/rectScale;j["Height"]=(rect.bottom-rect.top)/rectScale;j["Top"]=top;j["Translation"]=translation;j["Fps"]=fps;j["FontSize"]=currentFontSize;j["Background"]=backgroundState();j["BackgroundRenderer"]=SoftLightBackgroundRevision;
+   Json j=Json::obj();j["X"]=int(rect.left);j["Y"]=int(rect.top);j["PositionInPixels"]=true;j["Width"]=(rect.right-rect.left)/rectScale;j["Height"]=(rect.bottom-rect.top)/rectScale;j["ShowTime"]=showTime;j["Opacity"]=opacity;j["OpacityEnabled"]=opacityEnabled;j["Top"]=top;j["Translation"]=translation;j["Fps"]=fps;j["FontSize"]=currentFontSize;j["Background"]=backgroundState();j["BackgroundRenderer"]=SoftLightBackgroundRevision;
   try{
    auto path=std::filesystem::path(settingsPath);std::filesystem::create_directories(path.parent_path());
    auto tmp=path;tmp+=L".tmp."+std::to_wstring(GetCurrentProcessId());
@@ -464,7 +508,7 @@ class App : private PlaybackState, private FrameScheduler {
  public:
  ~App(){stopCoverWorker();}
  App():settingsPath(env(L"MINILYRICS_SETTINGS")){if(settingsPath.empty())settingsPath=env(L"LOCALAPPDATA")+L"\\MiniLyrics\\settings.json";
-   try{std::ifstream f(std::filesystem::path(settingsPath),std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(f)),{});if(bytes.size()>65536)throw std::runtime_error("settings size");auto settings=JsonParser(bytes).parse();savedX=settings["X"].n(80);savedY=settings["Y"].n(80);positionInPixels=settings["PositionInPixels"].b();savedWidth=clamp(settings["Width"].n(360),360,900);savedHeight=clamp(settings["Height"].n(130),MinWindowHeight,240);top=settings["Top"].b(true);translation=settings["Translation"].b(true);fps=settings["Fps"].n(60)==60?60:30;
+   try{std::ifstream f(std::filesystem::path(settingsPath),std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(f)),{});if(bytes.size()>65536)throw std::runtime_error("settings size");auto settings=JsonParser(bytes).parse();savedX=settings["X"].n(80);savedY=settings["Y"].n(80);positionInPixels=settings["PositionInPixels"].b();savedWidth=clamp(settings["Width"].n(360),360,900);savedHeight=clamp(settings["Height"].n(130),MinWindowHeight,240);showTime=settings["ShowTime"].b();opacity=int(clamp(settings["Opacity"].n(100),10,100));opacityEnabled=settings["OpacityEnabled"].b();top=settings["Top"].b(true);translation=settings["Translation"].b(true);fps=settings["Fps"].n(60)==60?60:30;
     readBackground(settings["Background"]);
     const double oldMode=settings["Background"]["mode"].n(-1);
     const auto revision=settings["BackgroundRenderer"].s();
@@ -488,7 +532,7 @@ class App : private PlaybackState, private FrameScheduler {
   // WM_CREATE has the actual monitor DPI. Correct the initial physical size
   // before showing, keeping saved dimensions in DIP and screen positions in px.
   SetWindowPos(hwnd,nullptr,0,0,int(std::round(savedWidth*scale())),int(std::round(savedHeight*scale())),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-  geometry();startCoverWorker();received=nowMs();SetTimer(hwnd,2,5000,nullptr);
+  refreshOpacity();geometry();startCoverWorker();received=nowMs();SetTimer(hwnd,2,5000,nullptr);
   if(!demo)bridge=std::make_unique<Bridge>(port,token,[window=hwnd](Json message){auto data=std::make_unique<Json>(std::move(message));if(PostMessageW(window,Incoming,0,reinterpret_cast<LPARAM>(data.get())))data.release();},[window=hwnd]{PostMessageW(window,BridgeDisconnected,0,0);});
   ShowWindow(hwnd,SW_SHOWNOACTIVATE);constrain();update();
   if(demo){title=L"晚风来信";artist=L"示例音乐";songId="demo";Line l;l.text=L"让晚风轻轻捎去消息";l.translation=L"Let the evening carry your words";l.duration=6000;lines.push_back(std::move(l));position=1700;anchor=nowMs();duration=16000;valid=true;playing=capturePath.empty();rebuildMeta();updatePlaceholders();layoutDirty=true;update();if(!capturePath.empty()){capture();DestroyWindow(hwnd);}}
@@ -514,6 +558,7 @@ class App : private PlaybackState, private FrameScheduler {
 #include "frame_update.hpp"
 #include "host_protocol.hpp"
 #include "host_messages.hpp"
+#include "overlays.hpp"
 #include "window_input.hpp"
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int){

@@ -44,10 +44,15 @@ inline void App::schedule(FrameTiming timing){
     }
    }
   }
+  const bool clockVisible=showTime&&!hover&&duration>0&&current()<duration;
+  if(clockVisible){
+   const double tick=1000.-std::fmod(std::max(0.,current()),1000.);
+   next=std::min(next,tick);
+  }
   const bool hoverAnimating=hoverTrack.active(timing.wall);
   bool flying=!flight.rows.empty(),coverAnimating=coverSince>=0&&nowMs()-coverSince<250;active=active||coverAnimating||flying||hoverAnimating;
   const bool backgroundActive=timing.flowing,backgroundFade=timing.fading;
-  bool run=flying||manualTransition||backgroundFade||hoverAnimating||(playing&&valid&&((!untimed&&!lines.empty())||hover||coverAnimating||backgroundActive));
+  bool run=flying||manualTransition||backgroundFade||hoverAnimating||(playing&&valid&&((!untimed&&!lines.empty())||clockVisible||hover||coverAnimating||backgroundActive));
   double wanted=active?1000./fps:std::max(1.,next);
   if(backgroundActive||backgroundFade)wanted=std::min(wanted,1000./background.fps);
   if(!run||!std::isfinite(wanted)){stopFrames();return;}

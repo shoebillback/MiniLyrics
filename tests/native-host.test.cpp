@@ -1371,6 +1371,7 @@ struct NativeTest {
    a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(30,int(a.transport.y)));
    require(GetWindowLongPtrW(a.hwnd,GWLP_USERDATA)==HTCAPTION,"cover bottom clicks reach the caption drag path");
    {std::ofstream saved(path);saved<<"unchanged";}
+   a.opacityEnabled=true; // Through alone should not write settings.
    hoverTrackingFlags=0;a.finishMenu(0);
    require(a.hover&&hoverTrackingFlags==TME_LEAVE,"dismissing the menu rearms leave tracking");
    a.finishMenu(3);
@@ -2193,6 +2194,7 @@ struct NativeTest {
   std::cout<<"PASS: dynamic title width animation, layered metadata and soft fade mask\n";
  }
  static void windowSettings(const std::filesystem::path&directory){
+  struct Sockets {Sockets(){WSADATA data{};require(WSAStartup(MAKEWORD(2,2),&data)==0,"initialize wheel bridge");}~Sockets(){WSACleanup();}} sockets;
   Fixture f;auto&a=f.a;
   const auto path=directory.empty()?std::filesystem::temp_directory_path()/"MiniLyrics-window-settings.json":directory/"window-settings.json";
   a.settingsPath=path.wstring();
@@ -2244,6 +2246,62 @@ struct NativeTest {
   a.fps=60;
   a.finishMenu(4);
   require(a.fps==60&&readSettings()=="untouched","removed 30 FPS menu command cannot change settings");
+  BYTE alpha=0;
+  receive(R"({"type":"opacity-preview","opacity":10})");
+  require(GetLayeredWindowAttributes(a.hwnd,nullptr,&alpha,nullptr)&&alpha==26&&readSettings()=="untouched","opacity preview without persistence");
+  receive(R"({"type":"window","opacity":65,"opacityEnabled":true})");
+  require(a.opacity==65&&a.opacityEnabled&&GetLayeredWindowAttributes(a.hwnd,nullptr,&alpha,nullptr)&&alpha==166,"committed opacity");
+  a.finishMenu(8);
+  require(!a.opacityEnabled&&a.opacity==65&&!(GetWindowLongPtrW(a.hwnd,GWL_EXSTYLE)&WS_EX_LAYERED),"opacity switch retains value");
+  a.setThrough(true);
+  require(a.opacityEnabled&&(GetWindowLongPtrW(a.hwnd,GWL_EXSTYLE)&WS_EX_TRANSPARENT),"through enables opacity");
+  require(!a.hintWindow||!IsWindowVisible(a.hintWindow),"enter through silently");
+  require(a.unlockButton&&IsWindowVisible(a.unlockButton),"dedicated unlock popup is visible");
+  RECT button{},parent{};GetWindowRect(a.unlockButton,&button);GetWindowRect(a.hwnd,&parent);
+  require(button.right-button.left==20&&button.top==parent.top+8&&button.right==parent.right-8,"only 20 DIP in the top right");
+  auto ex=GetWindowLongPtrW(a.unlockButton,GWL_EXSTYLE);
+  require((ex&WS_EX_NOACTIVATE)&&!(ex&WS_EX_TRANSPARENT),"unlock receives clicks without activation");
+  SendMessageW(a.unlockButton,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(9,9));
+  SendMessageW(a.unlockButton,WM_LBUTTONUP,0,MAKELPARAM(9,9));
+  require(!a.through&&!IsWindowVisible(a.unlockButton),"clicking the small pointer restores input");
+  require(GetLayeredWindowAttributes(a.hwnd,nullptr,&alpha,nullptr)&&alpha==166&&!(GetWindowLongPtrW(a.hwnd,GWL_EXSTYLE)&WS_EX_TRANSPARENT),"unlock preserves alpha");
+  a.hover=true;a.trackTool(4);a.popupTimer(App::ToolTimer);
+  require(a.pendingTool<0&&a.hintTool<0,"unlock does not trigger the underlying close tooltip");
+  a.trackTool(-1);
+  a.message(WM_MOUSEWHEEL,MAKEWPARAM(MK_CONTROL,WHEEL_DELTA),0);
+  require(a.opacity==70&&a.hintWindow&&IsWindowVisible(a.hintWindow),"Ctrl wheel adjusts opacity and shows feedback");
+  require(GetWindowLongPtrW(a.hintWindow,GWL_EXSTYLE)&WS_EX_TRANSPARENT,"feedback cannot intercept input");
+  a.popupTimer(App::HintTimer);a.fadeStart-=200;a.popupTimer(App::FadeTimer);
+  require(!IsWindowVisible(a.hintWindow),"feedback fades out");
+  a.duration=90000;a.position=21000;a.playing=false;
+  auto wheel=[&](int delta){a.message(WM_MOUSEWHEEL,MAKEWPARAM(MK_SHIFT,delta),0);};
+  wheel(60);require(a.wheelTarget<0,"high resolution wheel accumulates");
+  wheel(60);wheel(240);
+  require(a.wheelTarget==36000&&!a.playing&&a.opacity==70,"shift wheel accumulates without resuming or changing opacity");
+  wheel(-1200);require(a.wheelTarget==0,"rewind clamps to start");
+  wheel(2400);require(a.wheelTarget==90000,"forward clamps to end");
+  a.message(WM_TIMER,App::WheelSeekTimer,0);require(a.wheelTarget<0,"seek burst consumed");
+  a.bridge=std::make_unique<Bridge>(0,std::string(32,'w'),[](Json){});
+  wheel(120);a.message(WM_TIMER,App::WheelSeekTimer,0);
+  require(a.seeking()&&a.pendingTarget==26000,"wheel burst requests a single player seek");
+  wheel(120);
+  receive(R"({"type":"clock","seekState":"confirmed","seekRequest":1,"position":26000,"valid":true,"playing":false})");
+  require(!a.seeking()&&a.wheelTarget==31000,"confirmation preserves next wheel target");
+  a.cancelWheelSeek();
+  a.hover=true;
+  for(int i=0;i<5;i++){a.trackTool(i);a.popupTimer(App::ToolTimer);require(a.hintTool==i&&IsWindowVisible(a.hintWindow),"toolbar tooltip");}
+  a.trackTool(-1);require(!IsWindowVisible(a.hintWindow),"no tooltip on cover");
+  a.setThrough(true);a.message(WM_MOUSEWHEEL,MAKEWPARAM(MK_CONTROL,WHEEL_DELTA),0);
+  require(a.opacity==70,"through blocks wheel input");
+  a.renderVisible=false;a.syncUnlock();
+  require(!IsWindowVisible(a.unlockButton),"unlock hides with owner");
+  a.renderVisible=true;a.dpi=144;
+  SetWindowPos(a.hwnd,nullptr,-2000,-1500,680,240,SWP_NOACTIVATE|SWP_NOZORDER);
+  a.syncUnlock();GetWindowRect(a.unlockButton,&button);GetWindowRect(a.hwnd,&parent);
+  require(button.right-button.left==30&&button.right==parent.right-12&&button.top==parent.top+12,"unlock follows owner and DPI");
+  receive(R"({"type":"unlock"})");
+  require(!a.through&&!IsWindowVisible(a.unlockButton),"settings can still unlock");
+  receive(R"({"type":"window","opacity":100,"opacityEnabled":false})");
   std::cout<<"PASS: native window setting queries, persistence and menu commands\n";
  }
  static void run(const std::filesystem::path&directory,bool includeGpu=true,bool offline=false){
@@ -2261,4 +2319,4 @@ struct NativeTest {
  }
 };
 int NativeTest::checks=0;
-int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}
+int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"window")==0)NativeTest::windowSettings(directory);else if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}

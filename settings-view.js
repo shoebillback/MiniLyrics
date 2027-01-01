@@ -263,3 +263,63 @@ window.MiniLyricsSettingsView=()=>{
     }
     return {el,create,button,makeSelect,makeSegmented,makeSwitch,makeNumber,addRow,dispose};
 };
+
+// Shared by the first connection dialog and the collapsible settings guide.
+window.MiniLyricsGuide=(compact=false)=>{
+  const root=document.createElement('div');
+  root.className='ml-guide';
+  const style=document.createElement('style');
+  style.textContent=`
+    .ml-guide{font:13px/1.55 "Microsoft YaHei UI",sans-serif;color:inherit}
+    .ml-guide .ml-instruction{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;padding:6px 0}
+    .ml-guide kbd{font:inherit;font-size:12px;padding:2px 6px;border:1px solid #9298ad55;border-bottom-width:2px;border-radius:5px;background:#9199b312}
+    .ml-guide .ml-note{opacity:.78;margin:9px 0 0;padding-top:9px;border-top:1px solid #9298ad33}
+    .ml-guide svg{display:block;width:100%;max-width:420px;height:auto;margin:10px auto}
+    .ml-config .ml-guide-toggle{width:100%;display:flex;justify-content:space-between;background:transparent;color:inherit;border:none;cursor:pointer;padding:8px 0;font:inherit;font-weight:600}
+    .ml-guide-toggle:after{content:'⌄'}
+    .ml-guide-toggle[aria-expanded=true]:after{content:'⌃'}
+    .ml-guide[hidden]{display:none}
+    dialog#miniLyrics-welcome{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(360px,92vw);max-height:86vh;overflow:auto;
+      color:#f3f4ff;background:linear-gradient(145deg,#292d48,#16192b);border:1px solid #ffffff24;border-radius:18px;
+      padding:22px;box-shadow:0 18px 60px #08091766;font:14px/1.6 "Microsoft YaHei UI",sans-serif;-webkit-app-region:no-drag}
+    #miniLyrics-welcome::backdrop{background:#0c102337}
+    #miniLyrics-welcome strong{font-size:18px;display:block;margin-bottom:12px}
+    #miniLyrics-welcome .ml-dialog-actions{display:flex;justify-content:space-between;margin-top:18px}
+    #miniLyrics-welcome button{font:inherit;border:0;border-radius:9px;background:#ffffff12;color:inherit;padding:7px 13px;cursor:pointer}
+    #miniLyrics-welcome button:last-child{background:#d1d8ff;color:#181d32}
+    #miniLyrics-welcome button:hover{filter:brightness(1.12)}
+  `;
+  root.append(style);
+  if(!compact){
+    const diagram=document.createElement('div');
+    diagram.innerHTML=`<svg viewBox="0 0 364 168" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="拖动封面移动小窗，双击封面播放或暂停，拖动右下角调整大小">
+      <g font-size="12" fill="currentColor"><text x="12" y="14">拖动封面移动小窗 · 双击播放或暂停</text><text x="223" y="163">拖动右下角调整大小</text></g>
+      <rect x="8" y="32" width="348" height="104" rx="15" fill="#303754"/>
+      <rect x="22" y="46" width="76" height="76" rx="9" fill="#8589bc"/>
+      <circle cx="72" cy="69" r="10" fill="#ffe1bf"/><path d="M22 94L45 71 74 104 98 82V113Q98 122 89 122H31Q22 122 22 113Z" fill="#434b80"/>
+      <g fill="#e2e6ff"><rect x="114" y="48" width="89" height="5" rx="2.5" opacity=".55"/><rect x="114" y="72" width="165" height="10" rx="5"/><rect x="114" y="91" width="128" height="6" rx="3" opacity=".56"/>
+      <rect x="114" y="115" width="143" height="3" rx="1.5" opacity=".45"/><circle cx="178" cy="116.5" r="4"/><path d="M278 112L272 117 278 122V112M299 112V122L307 117ZM326 112V122L332 117Z"/></g>
+      <g stroke="#99a6ed" stroke-width="1.6" fill="none"><path d="M59 19V46M345 126V159H338"/><rect x="21" y="45" width="78" height="78" rx="10"/><circle cx="345" cy="126" r="9"/></g>
+      <path d="M341 128L347 122M345 130L349 126" stroke="white" stroke-width="1.5"/></svg>`;
+    root.append(diagram);
+  }
+  const rows=compact?[['移动小窗','拖动封面'],['播放或暂停','双击封面']]:[['浏览歌词','滚轮'],['跳转到有时间轴的歌词','点击歌词'],['打开快捷菜单','右键小窗']];
+  rows.push(['调整不透明度 ±5%','Ctrl','滚轮'],['快进或快退 5 秒','Shift','滚轮']);
+  for(const [label,key,second] of rows){
+    const row=document.createElement('div'),action=document.createElement('span');
+    row.className='ml-instruction';row.textContent=label;
+    if(second||key==='滚轮'){
+      for(const name of [key,second].filter(Boolean)){
+        if(name===second){const plus=document.createElement('span');plus.textContent=' + ';action.append(plus);}
+        const cap=document.createElement('kbd');cap.textContent=name;action.append(cap);
+      }
+    }else action.textContent=key;
+    row.append(action);root.append(row);
+  }
+  if(!compact){
+    const note=document.createElement('p');note.className='ml-note';
+    note.textContent='滚动浏览同步歌词后，约 4 秒自动回到当前句。开启鼠标穿透后，点击右上角的指针按钮，或在设置中选择「退出鼠标穿透」。';
+    root.append(note);
+  }
+  return root;
+};

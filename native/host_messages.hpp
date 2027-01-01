@@ -108,7 +108,7 @@ inline void App::applyMessage(const Json&m){
    const bool following=steady&&!duplicate&&drift<20&&playing&&valid&&browseIndex<0&&index>=0&&index<int(lines.size());
    const double nextTime=incoming+offset;
    const bool sameRow=following&&rowAt(nextTime)==index&&focusRow(nextTime,index)==focusIndex;
-   if(seekState=="confirmed"||seekState=="failed")cancelSeek();
+   if(seekState=="confirmed"||seekState=="failed")cancelSeek(false);
    const bool animate=!untimed&&valid&&nextValid&&seekState!="failed"&&seekState!="pending"&&(changed||seekState=="confirmed");
    connectionStale=false;
    if(error=="disconnected"||(error=="seek-timeout"&&nextValid&&seekState!="pending"))error.clear();
@@ -154,12 +154,25 @@ inline void App::applyMessage(const Json&m){
    if(m["top"].kind==Json::Bool&&m["top"].b()!=top){
     const bool previous=top;setTop(m["top"].b());if(top!=previous)changed=true;
    }
+   if(m["showTime"].kind==Json::Bool&&showTime!=m["showTime"].b()){
+    showTime=m["showTime"].b();changed=true;
+   }
+   const double percent=m["opacity"].n();
+   if(percent>=10&&percent<=100&&percent==int(percent)&&opacity!=percent){opacity=int(percent);changed=true;}
+   if(m["opacityEnabled"].kind==Json::Bool&&opacityEnabled!=m["opacityEnabled"].b()){
+    opacityEnabled=m["opacityEnabled"].b();changed=true;
+   }
+   if(m["opacity"].kind==Json::Number||m["opacityEnabled"].kind==Json::Bool)refreshOpacity();
    const double nextFps=m["fps"].n();
    if((nextFps==30||nextFps==60)&&nextFps!=fps){fps=int(nextFps);changed=true;}
    if(changed)invalidate(Settings|Scene);
    report("window-state");
   }
   else if(type=="show"){ShowWindow(hwnd,SW_SHOWNOACTIVATE);constrain();}
+  else if(type=="opacity-preview"){
+   double percent=m["opacity"].n();
+   if(percent>=10&&percent<=100)applyOpacity(int(percent));
+  }
   else if(type=="unlock"){setThrough(false);update();}
   else if(type=="reset"){setThrough(false);SetWindowPos(hwnd,nullptr,int(80*scale()),int(80*scale()),int(360*scale()),int(130*scale()),SWP_NOZORDER|SWP_NOACTIVATE);ShowWindow(hwnd,SW_SHOWNOACTIVATE);save();update();}
   else if(type=="exit")DestroyWindow(hwnd);
