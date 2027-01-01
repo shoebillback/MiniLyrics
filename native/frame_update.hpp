@@ -10,7 +10,7 @@ inline void App::setRenderVisible(bool visible){
 
 inline void App::schedule(FrameTiming timing){
   if(!renderVisible){stopFrames();return;}
-  const double time=current()+offset;
+  const double playback=current(),time=playback+offset;
   // A plain, settled line has no periodic work. Keep the progress bar
   // and manual browsing cadence, and wake exactly at the next cue.
   const bool settled=index>=0&&index<int(lines.size())&&!untimed&&browseIndex<0&&!hover
@@ -33,7 +33,7 @@ inline void App::schedule(FrameTiming timing){
      if(time>=word.time&&time<word.time+word.duration+150)active=true;
      else if(word.time>time)next=std::min(next,word.time-time);
     }
-    if(!canScroll(item.first))continue;
+    if(!g.active||browseIndex>=0)continue;
     const float zoom=g.zoom.value(now),available=width-textX-12;
     const bool scrollMain=g.content->glyphs.empty()&&rowWidth(g)*zoom>available;
     const bool scrollSub=g.translated&&g.content->subtitle.width*zoom>available;
@@ -44,9 +44,9 @@ inline void App::schedule(FrameTiming timing){
     }
    }
   }
-  const bool clockVisible=showTime&&!hover&&duration>0&&current()<duration;
+  const bool clockVisible=showTime&&!hover&&duration>0&&playback<duration;
   if(clockVisible){
-   const double tick=1000.-std::fmod(std::max(0.,current()),1000.);
+   const double tick=1000.-std::fmod(std::max(0.,playback),1000.);
    next=std::min(next,tick);
   }
   const bool hoverAnimating=hoverTrack.active(timing.wall);

@@ -21,6 +21,8 @@ struct LyricGroup {
  struct ResetWord {FloatWord motion;float sweep=0.f;float scale=1.f;};
  std::shared_ptr<LyricLayout> content;
  std::vector<ResetWord> resetWords;std::vector<GlowRelease> resetGlows;InterludeAnimation dots;
+ // Freeze the departing line's scroll phase and use its existing zoom as the clock.
+ float releaseZoom=0,releaseMainPhase=0,releaseSubPhase=0;
  LineTrack y,zoom,mainAlpha,subAlpha;float opacity=1;double resetAt=-1000;uint64_t identity=0;bool translated=false,placed=false,active=false,middleInterlude=false;
  float subtitleOffset(float scale)const{return (content->mainHeight+TranslationGap)*scale;}
  float renderedHeight(float scale)const{return content->height(translated)*scale;}

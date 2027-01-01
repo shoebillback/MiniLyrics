@@ -131,8 +131,16 @@ inline float App::positionFor(int at,int focus,float anchorY){
 
 inline void App::roles(bool captureRelease){
   double now=motionNow(),time=current()+offset;
-  for(auto&item:groups){auto&g=item.second;bool active=item.first==index;if(active==g.active)continue;
+  for(auto&item:groups){auto&g=item.second;bool active=item.first==index;
+   if(!captureRelease||browseIndex>=0||active!=g.active)g.releaseZoom=0;
+   if(active==g.active)continue;
    if(g.active){
+    if(captureRelease&&item.first<index&&canScroll(item.first)){
+     g.releaseZoom=g.zoom.value(now);
+     const float ref=scrollReference(g,rowWidth(g),g.releaseZoom);
+     g.releaseMainPhase=horizontalPhaseAtZoom(g,time,item.first,ref);
+     if(g.translated)g.releaseSubPhase=timedHorizontalPhase(g,time,item.first);
+    }
     g.resetWords.clear();g.resetGlows.clear();
     if(captureRelease){
      for(size_t i=0;i<g.content->glyphs.size();++i){
@@ -208,7 +216,7 @@ inline void App::applyFlight(double now){
 
 inline void App::seekTo(double target){
   target=std::max(0.,duration>0?std::min(duration,target):target);bool canFly=renderVisible&&!untimed&&valid&&!lines.empty()&&focusIndex>=0&&!groups.empty();
-  for(auto&item:groups){item.second.resetWords.clear();item.second.resetGlows.clear();}
+  for(auto&item:groups){item.second.releaseZoom=0;item.second.resetWords.clear();item.second.resetGlows.clear();}
   if(canFly){
    const double time=target+offset;
    const int actual=rowAt(time);

@@ -125,6 +125,9 @@ test('opacity previews, commits, retains its value when off and follows native c
   const root=f.config(),range=findControl(root,'miniLyrics-opacity'),enabled=findControl(root,'miniLyrics-opacity-enabled');
   await f.open();
   assert.deepEqual([range.min,range.max,range.value,enabled.checked],['10','100','100',false]);
+  range.value='22';range.oninput();range.onpointercancel();range.onchange();
+  assert.deepEqual(f.sent.at(-1),{type:'opacity-preview'});
+  assert.deepEqual([range.value,enabled.checked],['100',false]);
   range.value='10';range.oninput();
   assert.deepEqual(f.sent.at(-1),{type:'opacity-preview',opacity:10});
   assert.equal(f.savedConfig.windowOpacity,undefined);
@@ -134,6 +137,9 @@ test('opacity previews, commits, retains its value when off and follows native c
   assert.equal(f.savedConfig.windowOpacity,10);
   f.hostMessage({type:'window-state',opacity:75,opacityEnabled:true});
   assert.deepEqual([range.value,enabled.checked],['75',true]);
+  range.value='34';range.oninput();f.config();
+  assert.deepEqual(f.sent.at(-1),{type:'opacity-preview'});
+  assert.equal(f.savedConfig.windowOpacity,75);
  }finally{f.dispose();}
 });
 

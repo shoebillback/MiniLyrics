@@ -1133,7 +1133,31 @@ struct NativeTest {
   if(!directory.empty()){std::ofstream out(directory/"resize-refresh-results.json");out<<metrics.dump();}
   std::cout<<"PASS: background rates, complete resize frames, frozen texture reuse and capture completion\n";
  }
+ static void departingScroll(){
+  for(int count:{12,22})for(bool words:{false,true})for(bool stagger:{false,true})for(int curve:{0,1,2,3,4}){
+   Fixture f;auto&a=f.a;a.width=388;a.textX=143;a.stagger=stagger;a.lineCurve=curve;
+   f.lines();auto&line=a.lines[10];line.text=std::wstring(count,L'词');line.translation=std::wstring(count==12?16:36,L'译');
+   if(words)for(int i=0;i<count;++i)line.words.push_back({L"词",20000.+80*i,80.});
+   auto step=[&](int t){a.testWallMs=t;a.position=t;a.update();};
+   a.playing=true;step(21000);step(21800);step(21999);
+   auto offset=[&](){auto&g=a.group(10);double now=a.motionNow();return a.scrollOffset(g,10,a.current(),g.zoom.value(now));};
+   float before=offset();step(22000);float start=offset();
+   require(start>(count==12?4:100)&&std::abs(start-before)<5,"departing long lyric does not snap at handoff");
+   auto subtitle=[&](){auto&g=a.group(10);return a.scrollOffset(g,10,a.current(),g.zoom.value(a.motionNow()),true);};
+   const float subStart=subtitle();
+   step(22200);auto&g=a.group(10);const float small=a.contextFontSize/a.currentFontSize;
+   float ratio=(g.zoom.value(a.motionNow())-small)/(g.releaseZoom-small);
+   require(ratio>0&&ratio<1&&std::abs(offset()-start*ratio)<.1f,"return follows the actual zoom");
+   require(subStart>0&&std::abs(subtitle()-subStart*ratio)<.1f,"translation follows the same zoom");
+   step(23990);
+   require(offset()<.1f&&subtitle()<.1f,"both lines settle at the left edge");
+   f.wheel(120);require(offset()==0,"browse keeps the lyric aligned");
+   a.stopBrowsing(false);a.update();require(offset()==0,"leaving browse cannot restore the old offset");
+  }
+  std::cout<<"PASS: long lyric and translation return with zoom\n";
+ }
  static void wordScrolling(const std::filesystem::path&directory){
+  departingScroll();
   Fixture f;auto&a=f.a;a.width=360;a.height=130;a.textX=20;a.viewportBottom=102;a.coverSince=-1000;a.fps=30;
   Line line;line.time=0;line.duration=30000;line.translation=std::wstring(100,L'T');
   for(int i=0;i<48;i++){line.text+=L"词";line.words.push_back({L"词",i<24?i*60.:8000+(i-24)*200.,i<24?60.:200.});}
@@ -2249,6 +2273,8 @@ struct NativeTest {
   BYTE alpha=0;
   receive(R"({"type":"opacity-preview","opacity":10})");
   require(GetLayeredWindowAttributes(a.hwnd,nullptr,&alpha,nullptr)&&alpha==26&&readSettings()=="untouched","opacity preview without persistence");
+  receive(R"({"type":"opacity-preview"})");
+  require(!(GetWindowLongPtrW(a.hwnd,GWL_EXSTYLE)&WS_EX_LAYERED)&&readSettings()=="untouched","cancel preview restores committed opacity");
   receive(R"({"type":"window","opacity":65,"opacityEnabled":true})");
   require(a.opacity==65&&a.opacityEnabled&&GetLayeredWindowAttributes(a.hwnd,nullptr,&alpha,nullptr)&&alpha==166,"committed opacity");
   a.finishMenu(8);
@@ -2287,7 +2313,12 @@ struct NativeTest {
   wheel(120);
   receive(R"({"type":"clock","seekState":"confirmed","seekRequest":1,"position":26000,"valid":true,"playing":false})");
   require(!a.seeking()&&a.wheelTarget==31000,"confirmation preserves next wheel target");
-  a.cancelWheelSeek();
+  a.hover=true;
+  a.message(WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(a.transport.left+10),int(a.transport.y)));
+  require(a.dragProgress&&a.wheelTarget<0,"direct drag supersedes queued wheel seek");
+  a.message(WM_TIMER,App::WheelSeekTimer,0);
+  require(!a.seeking(),"stale wheel timer cannot interrupt dragging");
+  ReleaseCapture();a.dragProgress=false;
   a.hover=true;
   for(int i=0;i<5;i++){a.trackTool(i);a.popupTimer(App::ToolTimer);require(a.hintTool==i&&IsWindowVisible(a.hintWindow),"toolbar tooltip");}
   a.trackTool(-1);require(!IsWindowVisible(a.hintWindow),"no tooltip on cover");
@@ -2319,4 +2350,4 @@ struct NativeTest {
  }
 };
 int NativeTest::checks=0;
-int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"window")==0)NativeTest::windowSettings(directory);else if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}
+int main(int argc,char**argv){try{auto directory=argc>1?std::filesystem::path(argv[1]):std::filesystem::path();if(argc>2&&std::strcmp(argv[2],"scroll")==0)NativeTest::wordScrolling(directory);else if(argc>2&&std::strcmp(argv[2],"window")==0)NativeTest::windowSettings(directory);else if(argc>2&&std::strcmp(argv[2],"replay")==0)NativeTest::replay();else if(argc>2&&std::strcmp(argv[2],"offline")==0)NativeTest::run(directory,true,true);else if(argc>2&&std::strcmp(argv[2],"ci")==0)NativeTest::run(directory,false);else NativeTest::run(directory,true);return 0;}catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}

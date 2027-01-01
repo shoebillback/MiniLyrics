@@ -109,10 +109,10 @@ inline std::wstring playbackTimestamp(long long seconds){
 }
 
 inline void App::draw(Graphics&g){
-  auto*t=g.target;double time=current()+offset,now=motionNow();
+  auto*t=g.target;const double playback=current(),time=playback+offset,now=motionNow();
   const float hoverMix=hoverTrack.value(animationWall());
 
-  t->Clear(D2D1::ColorF(0,0));auto card=D2D1::RoundedRect(D2D1::RectF(.5f,.5f,width-.5f,height-.5f),17,17);drawBackground(g,card);g.brush->SetColor(D2D1::ColorF(.62f,.65f,.80f,.65f));t->DrawRoundedRectangle(card,g.brush.get(),1);
+  t->Clear(D2D1::ColorF(0,0));auto card=D2D1::RoundedRect(D2D1::RectF(.5f,.5f,width-.5f,height-.5f),WindowRadius,WindowRadius);drawBackground(g,card);g.brush->SetColor(D2D1::ColorF(.62f,.65f,.80f,.65f));t->DrawRoundedRectangle(card,g.brush.get(),1);
   float coverAlpha=(g.cover&&playing)?float(clamp((nowMs()-coverSince)/250,0,1)):1.f;
   if(!g.cover){
    g.brush->SetColor(D2D1::ColorF(.33f,.39f,.51f));
@@ -140,17 +140,25 @@ inline void App::draw(Graphics&g){
   // Fade the numbers out before the seek rail crosses their baseline.
   if(showTime&&duration>0&&hoverMix<.5f){
    const auto total=static_cast<long long>(std::min(duration/1000.,35999999.));
-   const auto elapsed=static_cast<long long>(clamp(current()/1000.,0.,double(total)));
+   const auto elapsed=static_cast<long long>(clamp(playback/1000.,0.,double(total)));
    if(elapsed!=elapsedSecond){
     elapsedLayout=layout(playbackTimestamp(elapsed),metaFormat.get());elapsedSecond=elapsed;
    }
    if(total!=durationSecond){
     durationLayout=layout(L"/ "+playbackTimestamp(total),metaFormat.get());durationSecond=total;
    }
+   // Measure once, so changing digits and the slash cannot move the baseline.
+   if(!timeInkBottom){
+    auto digits=layout(L"0123456789",metaFormat.get());
+    DWRITE_OVERHANG_METRICS ink{};
+    check(digits.value->GetOverhangMetrics(&ink));
+    timeInkBottom=digits.value->GetMaxHeight()+ink.bottom;
+   }
+   const float timeY=height-timeInset()-timeInkBottom;
    const float alpha=1.f-2.f*hoverMix;
    auto stamp=[&](const Layout&label,float x,float opacity){
     g.brush->SetColor(D2D1::ColorF(1,1,1,opacity*alpha));
-    t->DrawTextLayout(D2D1::Point2F(x,transport.y-3.f-label.height*.5f),label.value.get(),g.brush.get());
+    t->DrawTextLayout(D2D1::Point2F(x,timeY),label.value.get(),g.brush.get());
    };
    stamp(elapsedLayout,transport.left,.52f);
    stamp(durationLayout,transport.left+elapsedLayout.width+3.5f,.42f);
@@ -158,7 +166,7 @@ inline void App::draw(Graphics&g){
   if(hoverMix>.01f){
    const float railMix=showTime&&duration>0?std::max(0.f,2.f*hoverMix-1.f):hoverMix;
    float y=transport.y;g.brush->SetColor(D2D1::ColorF(.55f,.58f,.69f,railMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.right,y),g.brush.get(),3);
-   float ratio=float(dragProgress?dragRatio:duration>0?clamp(current()/duration,0,1):0);g.brush->SetColor(D2D1::ColorF(.91f,.93f,.99f,railMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.left+transport.length()*ratio,y),g.brush.get(),3);t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(transport.left+transport.length()*ratio,y),3,3),g.brush.get());
+   float ratio=float(dragProgress?dragRatio:duration>0?clamp(playback/duration,0,1):0);g.brush->SetColor(D2D1::ColorF(.91f,.93f,.99f,railMix));t->DrawLine(D2D1::Point2F(textX,y),D2D1::Point2F(transport.left+transport.length()*ratio,y),g.brush.get(),3);t->FillEllipse(D2D1::Ellipse(D2D1::Point2F(transport.left+transport.length()*ratio,y),3,3),g.brush.get());
    // Transport buttons use vectors, not font glyphs with different baselines.
    float cy=y,previous=transport.previous,next=transport.next,play=transport.play;
    g.brush->SetColor(D2D1::ColorF(1,1,1,hoverMix));

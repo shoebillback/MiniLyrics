@@ -1851,7 +1851,6 @@ window.MiniLyricsGuide=(compact=false)=>{
   plugin.onConfig(()=>{
     disposePanel?.();
     const panel=window.MiniLyricsSettingsView();
-    disposePanel=panel.dispose;
     const {el,create,button,makeSelect,makeSegmented,makeSwitch,makeNumber,addRow}=panel;
     const requireSocket=fn=>()=>{if(socket?.readyState===1)fn();else{status='小窗未连接，请先打开小窗';refreshStatus();}};
     const actions=create('div','ml-actions');
@@ -1878,13 +1877,16 @@ window.MiniLyricsGuide=(compact=false)=>{
     lyricsSection.append(create('h3',null,'歌词'));
     windowSection.append(create('h3',null,'小窗'));
     backgroundSection.append(create('h3',null,'背景'));
+    function syncRange(range,value){
+      range.value=String(value);
+      const pct=(value-range.min)/(range.max-range.min)*100+'%';
+      range.style.background='linear-gradient(to right,var(--ml-accent) '+pct+',var(--ml-track) '+pct+')';
+    }
     const fontRange=create('input','ml-range');fontRange.type='range';fontRange.min='14';fontRange.max='36';fontRange.step='1';
     fontRange.setAttribute('aria-label','歌词字号滑块');
     const fontInput=makeNumber('miniLyrics-font-size',14,36,1,fontSize,'ml-num-font');
     const syncFontUI=()=>{
-      fontInput.value=String(fontSize);fontRange.value=String(fontSize);
-      const pct=(fontSize-14)/22*100;
-      fontRange.style.background=`linear-gradient(to right,var(--ml-accent) ${pct}%,var(--ml-track) ${pct}%)`;
+      fontInput.value=String(fontSize);syncRange(fontRange,fontSize);
     };
     syncFontUI();
     fontRange.oninput=()=>{changeFontSize(fontRange.value);syncFontUI();};
@@ -1926,20 +1928,27 @@ window.MiniLyricsGuide=(compact=false)=>{
     opacityLabel.style.minWidth='4ch';
     let preview=null;
     function showOpacity(){
-      const value=preview??windowSetting('opacity'),pct=(value-10)/90*100;
+      const value=preview??windowSetting('opacity');
       opacitySwitch.checked=preview!==null||windowSetting('opacityEnabled');
-      opacityRange.value=String(value);
+      syncRange(opacityRange,value);
       opacityLabel.textContent=value+'%';
       opacityRange.setAttribute('aria-valuetext',value+'%');
-      opacityRange.style.background='linear-gradient(to right,var(--ml-accent) '+pct+'%,var(--ml-track) '+pct+'%)';
     }
     showOpacity();
+    function cancelPreview(){
+      if(preview===null)return;
+      preview=null;showOpacity();
+      send({type:'opacity-preview'});
+    }
+    opacityRange.onpointercancel=opacityRange.onblur=cancelPreview;
+    disposePanel=()=>{cancelPreview();panel.dispose();};
     opacitySwitch.onchange=()=>changeWindowSetting('opacityEnabled',opacitySwitch.checked);
     opacityRange.oninput=()=>{
       preview=Number(opacityRange.value);showOpacity();
       send({type:'opacity-preview',opacity:preview});
     };
     opacityRange.onchange=()=>{
+      if(preview===null)return;
       const opacity=Number(opacityRange.value);
       preview=null;
       storeWindowSetting('opacity',opacity);

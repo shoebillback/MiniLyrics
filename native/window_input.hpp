@@ -8,14 +8,13 @@ inline void App::finishMenu(int choice){
   switch(choice){
    case 1:translation=!translation;layoutDirty=true;persist=true;break;
    case 2:{const bool previous=top;setTop(!top);persist=top!=previous;break;}
-   case 9:showTime=!showTime;persist=true;break;
+   case 9:showTime=!showTime;updateLyricViewport();persist=true;break;
    case 8:opacityEnabled=!opacityEnabled;refreshOpacity();persist=true;break;
    case 3:setThrough(!through);break;
   }
   if(choice!=3)syncHover();
   update();
-  if(persist)save();
-  if(choice==1||choice==2||choice==8||choice==9)report("window-state");
+  if(persist){save();report("window-state");}
  }
 
 inline void App::menu(POINT point){
@@ -62,20 +61,25 @@ inline LRESULT App::message(UINT msg,WPARAM wp,LPARAM lp){
    case WM_DPICHANGED:{dpi=float(HIWORD(wp));if(target)target->SetDpi(dpi,dpi);graphics.clearRowTextures();auto*rect=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS);recordNormalBounds();if(resizing){GetCursorPos(&resizeStart);RECT current{};GetWindowRect(hwnd,&current);resizeSize={current.right-current.left,current.bottom-current.top};}if(geometry())update();if(renderVisible)UpdateWindow(hwnd);return 0;}
    case WM_TIMER:
     if(wp==WheelSeekTimer){
-     const double target=wheelTarget;cancelWheelSeek();
-     if(target>=0&&duration>0&&valid&&!connectionStale)requestSeek(std::min(target,duration));
+     if(wheelTarget>=0&&duration>0&&valid&&!connectionStale)requestSeek(std::min(wheelTarget,duration));
+     else cancelWheelSeek();
      return 0;
     }
     if(wp==HintTimer||wp==FadeTimer||wp==ToolTimer){popupTimer(wp);return 0;}
-    if(wp==RecoveryTimer)recoverGraphics();else if(wp==1||wp==4){update();if(systemMoving&&renderVisible)UpdateWindow(hwnd);}else if(wp==3&&seeking()){cancelSeek();error="seek-timeout";update();}else if(wp==2&&!demo){if(ownerProcess.exited())DestroyWindow(hwnd);else if(!bridge||!bridge->connected()||nowMs()-received>45000)freezeConnection();}else if(wp==LayoutWarmupTimer)warmLyricLayouts();return 0;
+    if(wp==RecoveryTimer)recoverGraphics();else if(wp==1||wp==4){update();if(systemMoving&&renderVisible)UpdateWindow(hwnd);}else if(wp==3&&seeking()){finishSeek();error="seek-timeout";update();}else if(wp==2&&!demo){if(ownerProcess.exited())DestroyWindow(hwnd);else if(!bridge||!bridge->connected()||nowMs()-received>45000)freezeConnection();}else if(wp==LayoutWarmupTimer)warmLyricLayouts();return 0;
    case WM_MOUSEWHEEL:{
     if(through||dragProgress||resizing)return 0;
     const int modifiers=GET_KEYSTATE_WPARAM(wp)&(MK_CONTROL|MK_SHIFT);
     if(modifiers==(MK_CONTROL|MK_SHIFT))return 0;
+    auto wheelSteps=[wp](int& remainder){
+     remainder+=GET_WHEEL_DELTA_WPARAM(wp);
+     const int steps=remainder/WHEEL_DELTA;
+     remainder%=WHEEL_DELTA;
+     return steps;
+    };
     if(modifiers==MK_SHIFT){
      if(!valid||duration<=0||connectionStale)return 0;
-     seekWheel+=GET_WHEEL_DELTA_WPARAM(wp);
-     int steps=seekWheel/WHEEL_DELTA;seekWheel%=WHEEL_DELTA;
+     const int steps=wheelSteps(seekWheel);
      if(!steps)return 0;
      trackTool(-1);
      if(wheelTarget<0)wheelOrigin=wheelTarget=clamp(seeking()?pendingTarget:current(),0.,duration);
@@ -88,8 +92,7 @@ inline LRESULT App::message(UINT msg,WPARAM wp,LPARAM lp){
     }
     if(modifiers==MK_CONTROL){
      trackTool(-1);
-     opacityWheel+=GET_WHEEL_DELTA_WPARAM(wp);
-     int steps=opacityWheel/WHEEL_DELTA;opacityWheel%=WHEEL_DELTA;
+     const int steps=wheelSteps(opacityWheel);
      if(!steps)return 0;
      int next=int(clamp(opacity+5*steps,10,100));
      if(!opacityEnabled||next!=opacity){
@@ -99,7 +102,7 @@ inline LRESULT App::message(UINT msg,WPARAM wp,LPARAM lp){
     }
     if(lines.empty())return 0;POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};ScreenToClient(hwnd,&p);float x=p.x/scale(),y=p.y/scale();
     if(x<textX||x>width-12||y<viewportTop||y>viewportBottom)return 0;
-    wheelRemainder+=GET_WHEEL_DELTA_WPARAM(wp);int steps=wheelRemainder/WHEEL_DELTA;wheelRemainder%=WHEEL_DELTA;if(!steps)return 0;
+    const int steps=wheelSteps(wheelRemainder);if(!steps)return 0;
     int origin=browseIndex>=0?browseIndex:(untimed&&focusIndex>=0?focusIndex:index);
     int next=browseStep(origin,steps);if(next<0)return 0;flight=LyricFlight();browseIndex=next;manualTransition=manualLayoutPending=true;browseUntil=animationWall()+4000;if(!untimed)SetTimer(hwnd,4,4000,nullptr);layoutDirty=true;update();return 0;
    }
@@ -125,7 +128,7 @@ inline LRESULT App::message(UINT msg,WPARAM wp,LPARAM lp){
     const auto hit=hover?transport.hit(x,y):ControlHit::None;
     if(hit!=ControlHit::None){
      switch(hit){
-      case ControlHit::Seek:if(duration>0){dragProgress=true;dragRatio=transport.ratio(x);SetCapture(hwnd);update();}break;
+      case ControlHit::Seek:if(duration>0){cancelWheelSeek();dismissHint();dragProgress=true;dragRatio=transport.ratio(x);SetCapture(hwnd);update();}break;
       case ControlHit::Previous:command("previous");break;case ControlHit::Play:command("play");break;case ControlHit::Next:command("next");break;default:break;
      }return 0;
     }

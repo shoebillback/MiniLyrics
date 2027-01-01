@@ -89,12 +89,19 @@ static void testCoverGeometry(){
  for(float scale:{1.f,1.25f,1.5f,1.75f,2.f,2.25f})for(int width:{360,460,465,700})for(int height:{110,130,169,170,240})for(int delta:{0,1}){
   int w=int(std::lround(width*scale)),h=int(std::lround(height*scale))+delta;auto g=coverGeometry(w,h,scale);
   assert(integral(g.left*scale));assert(integral(g.top*scale));assert(integral((g.left+g.side)*scale));assert(integral((g.top+g.side)*scale));
-  assert(integral(g.radius*scale));assert(g.radius>0&&g.radius<=g.side/2);
+  assert(g.radius>=5&&g.radius<=9);assert(g.radius>0&&g.radius<=g.side/2);
   assert(std::abs(g.top*scale-(h-(g.top+g.side)*scale))<.001f);
   assert(g.left>=0&&g.top>=0&&(g.left+g.side)*scale<=w+.001f&&(g.top+g.side)*scale<=h+.001f);++cases;
  }
- auto screenshot=coverGeometry(698,254,1.5f);assert(std::lround(screenshot.top*1.5f)==26);assert(std::lround(screenshot.side*1.5f)==202);
- std::cout<<"PASS: "<<cases+1<<" DPI/size cover geometry cases\n";
+ auto screenshot=coverGeometry(698,254,1.5f);assert(std::lround(screenshot.top*1.5f)==22);assert(std::lround(screenshot.side*1.5f)==210);
+ auto minimum=coverGeometry(360,130,1);
+ assert(minimum.side==106&&minimum.left==12&&minimum.top==12&&minimum.radius==5);
+ auto large=coverGeometry(520,200,1),tall=coverGeometry(360,240,1);
+ assert(large.left==16&&large.side==168&&large.top==16&&large.radius==8);
+ assert(tall.left==16&&tall.side==116&&tall.top==62&&tall.gap==16);
+ auto maximum=coverGeometry(1350,360,1.5f);
+ assert(maximum.left==18&&maximum.top==18&&maximum.side==204&&maximum.radius==9);
+ std::cout<<"PASS: "<<cases+5<<" DPI/size cover geometry cases\n";
 }
 
 static void testTransportGeometry(){
@@ -103,7 +110,7 @@ static void testTransportGeometry(){
  for(int w:{360,460,546,900})for(int h:{110,130,164,240}){
   int wp=int(std::round(w*scale)),hp=int(std::round(h*scale));
   auto art=coverGeometry(wp,hp,scale);
-  auto t=transportGeometry(wp/scale,hp/scale,art.left+art.side+16,scale);
+  auto t=transportGeometry(wp/scale,hp/scale,art.left+art.side+art.gap,scale);
   assert(t.length()>60);assert(t.right+4<t.previous-12);
   assert(t.previous+12<t.play-12&&t.play+12<t.next-12);
   assert(t.next+12<wp/scale&&t.y+12<hp/scale);
@@ -114,7 +121,7 @@ static void testTransportGeometry(){
   assert(t.ratio(t.left-100)==0&&t.ratio(t.right+100)==1);
   assert(std::fabs(t.ratio(t.left+t.length()*.7f)-.7f)<.0001f);
   for(float x:{t.left,t.right,t.y,t.previous,t.play,t.next})assert(std::fabs(x*scale-std::round(x*scale))<.002f);
-  auto wide=transportGeometry(wp/scale+100,hp/scale,art.left+art.side+16,scale);
+  auto wide=transportGeometry(wp/scale+100,hp/scale,art.left+art.side+art.gap,scale);
   assert(std::fabs((wide.length()-t.length())-100)<1.f/scale+.01f);++count;
  }
  std::cout<<"PASS: "<<count<<" responsive layout and hit-test cases\n";

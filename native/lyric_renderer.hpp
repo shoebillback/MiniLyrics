@@ -12,10 +12,10 @@ inline float App::timedHorizontalPhase(const LyricGroup&g,double time,int id)con
   return float(clamp((time-scroll.begin)/scroll.duration,0,1));
  }
 
-inline float App::horizontalPhase(const LyricGroup&g,double time,int id,double now)const{
+inline float App::horizontalPhaseAtZoom(const LyricGroup&g,double time,int id,float zoom)const{
   if(g.content->glyphs.empty())return timedHorizontalPhase(g,time,id);
   if(!canScroll(id))return 0;
-  float zoom=std::max(.01f,g.zoom.value(now)),available=std::max(1.f,width-textX-12),overflow=rowWidth(g)*zoom-available;
+  float available=std::max(1.f,width-textX-12),overflow=rowWidth(g)*zoom-available;
   if(overflow<=0)return 0;
   const auto&last=g.content->glyphs.back();if(time>=last.time+last.duration)return 1;
   // Track the sung position in measured text space. Gaps hold this cursor;
@@ -25,7 +25,7 @@ inline float App::horizontalPhase(const LyricGroup&g,double time,int id,double n
   return float(clamp((cursor*zoom-available*.5f)/overflow,0,1));
  }
 
-inline float App::horizontalPhase(const LyricGroup&g,double time,int id)const{return horizontalPhase(g,time,id,motionNow());}
+inline float App::horizontalPhase(const LyricGroup&g,double time,int id)const{return horizontalPhaseAtZoom(g,time,id,g.zoom.value(motionNow()));}
 
 inline void App::drawInterludeAt(Graphics&g,const InterludeAnimation&animation,float x,float y,double time,double start,double duration,double now,float opacity){
   const float exitAlpha=animation.exitAlpha(time,start,duration),exitScale=animation.exitScale(time,start,duration);
@@ -99,7 +99,7 @@ inline bool App::hasLongNoteGlow(const LyricGroup&row,int id,double time,double 
   std::optional<float> rowLeft;
   for(size_t i=0;i<row.content->glyphs.size();++i){
    if(wordGlowIntensity(row,id,i,time,now)<=0.f)continue;
-   if(!rowLeft)rowLeft=lyricLeft(row,id,time,now,zoom);
+   if(!rowLeft)rowLeft=textX-scrollOffset(row,id,time,zoom);
    if(glowMayBeVisible(row.content->glyphs[i],wordPlacement(row,i,time,now,*rowLeft,y,zoom)))return true;
   }
   return false;
@@ -117,10 +117,30 @@ inline FloatWord App::wordMotion(const LyricGroup&row,size_t index,double time,d
   return {.4f,0};
  }
 
-inline float App::lyricLeft(const LyricGroup&row,int id,double time,double now,float zoom)const{
+// A line that fits after shrinking must not stop moving horizontally
+// halfway through the zoom. Stagger can start that zoom before the cue.
+inline float App::scrollReference(const LyricGroup&row,float measured,float zoom)const{
+  const float small=contextFontSize/currentFontSize;
+  if(measured*small<=width-textX-12&&row.zoom.to==small&&row.zoom.from>small)
+   return row.zoom.from;
+  return zoom;
+}
+
+inline float App::scrollOffset(const LyricGroup&row,int id,double time,float zoom,bool subtitle)const{
+  if(!canScroll(id))return 0;
+  const float measured=subtitle?row.content->subtitle.width:rowWidth(row);
   const float available=std::max(1.f,width-textX-12);
-  return textX-std::max(0.f,rowWidth(row)*zoom-available)*horizontalPhase(row,time,id,now);
- }
+  const float small=contextFontSize/currentFontSize;
+  const bool departing=id<index;
+  if(departing&&row.releaseZoom<=small)return 0;
+  const float reference=scrollReference(row,measured,departing?row.releaseZoom:zoom);
+  const float overflow=measured*reference-available;
+  if(overflow<=0)return 0;
+  const float remaining=reference>small?float(unit((zoom-small)/(reference-small))):1.f;
+  const float phase=departing?(subtitle?row.releaseSubPhase:row.releaseMainPhase)
+    :(subtitle?timedHorizontalPhase(row,time,id):horizontalPhaseAtZoom(row,time,id,reference));
+  return overflow*remaining*phase;
+}
 
 inline App::WordPlacement App::wordPlacement(const LyricGroup&row,size_t i,double time,double now,float left,float y,float zoom)const{
   const auto&w=row.content->glyphs[i];const auto motion=wordMotion(row,i,time,now);
@@ -148,7 +168,7 @@ inline void App::drawGroupAt(Graphics&g,const LyricGroup&r,int id,double time,do
     if(!w.longNote&&!w.emphasize&&r.resetGlows.empty())continue;
     const float glow=wordGlowIntensity(r,id,i,time,now)*r.opacity;
     if(glow<=0.f)continue;
-     if(!rowLeft)rowLeft=lyricLeft(r,id,time,now,zoom);
+     if(!rowLeft)rowLeft=textX-scrollOffset(r,id,time,zoom);
      const auto p=wordPlacement(r,i,time,now,*rowLeft,y,zoom);
     if(!glowMayBeVisible(w,p))continue;
     GlowTexture* gt=g.acquireGlowTexture(*r.content,i,currentFontSize);
@@ -162,7 +182,7 @@ inline void App::drawGroupAt(Graphics&g,const LyricGroup&r,int id,double time,do
    }
    return;
   }
-   const float available=std::max(1.f,width-textX-12),rowLeft=lyricLeft(r,id,time,now,zoom),scrollX=textX-rowLeft;
+  const float available=std::max(1.f,width-textX-12),scrollX=scrollOffset(r,id,time,zoom),rowLeft=textX-scrollX;
   const float clipLeft=textX-2.f,clipRight=textX+available+2.f;
   const bool useMain=r.content->glyphs.empty()||staticPreview();
   RowTexture* tex=g.acquireRowTexture(*r.content,useMain,!useMain,r.translated);
@@ -277,7 +297,7 @@ inline void App::drawGroupAt(Graphics&g,const LyricGroup&r,int id,double time,do
    });
   }
   if(r.translated){
-   const float subScroll=std::max(0.f,r.content->subtitle.width*zoom-available)*timedHorizontalPhase(r,time,id);
+   const float subScroll=scrollOffset(r,id,time,zoom,true);
    const float subLeft=textX-subScroll,subTop=y+r.subtitleOffset(zoom);
    const float subAlpha=(staticPreview()?(id==focusIndex?.8f:.4f):r.subAlpha.value(now))*r.opacity;
    if(tex&&tex->subtitle.ready){

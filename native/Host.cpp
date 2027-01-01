@@ -31,7 +31,6 @@
 #include "modal_frames.hpp"
 #include "owner_process.hpp"
 
-static constexpr double MinWindowHeight=130;
 static constexpr float CurrentFontSize=21,ContextFontSize=16,TranslationFontSize=16,GroupGap=7,TranslationGap=6.3f;
 static double nowMs(){static auto origin=std::chrono::steady_clock::now();return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-origin).count();}
 static double clamp(double x,double lo,double hi){return std::max(lo,std::min(hi,std::isfinite(x)?x:lo));}
@@ -89,7 +88,7 @@ class App : private PlaybackState, private FrameScheduler {
   InvalidateRect(hwnd,nullptr,FALSE);
  }
  Com<IDWriteTextFormat> mainFormat,secondaryFormat,metaFormat;
- bool showTime=false;
+ bool showTime=false;float timeInkBottom=0;
  Layout elapsedLayout,durationLayout;
  long long elapsedSecond=-1,durationSecond=-1;
  Layout metaLayout,placeholder;int preludePreview=-1;std::map<int,LyricGroup>groups;InterludeAnimation preludeDots;LyricFlight flight;float secondaryRowHeight=0;
@@ -112,7 +111,7 @@ class App : private PlaybackState, private FrameScheduler {
  std::vector<Line> lines;std::vector<double> nextVocalTimes;
  CoverData cover;BackgroundSettings background;BackgroundClock backgroundClock;FluidBackground fluid;
  D2D1_COLOR_F bgA=cover.gradient.a,bgB=cover.gradient.b;
- D2D1_RECT_F artBounds{};float artRadius=10;TransportGeometry transport{};
+ D2D1_RECT_F artBounds{};float artRadius=WindowRadius-CoverInset;TransportGeometry transport{};
  std::wstring settingsPath,capturePath,title=L"MiniLyrics",artist,coverUrl;std::string songId,error,lyricMode="waiting";
  double received=0,revision=0,rowSince=-1000,coverSince=-1000;
  double savedX=80,savedY=80,savedWidth=360,savedHeight=130;float dpi=96,width=360,height=130,artSize=96,textX=124;
@@ -127,7 +126,14 @@ class App : private PlaybackState, private FrameScheduler {
  double indicatorNow()const{return indicatorMotion.now(animationWall());}
  void stopBrowsing(bool animateReturn=false){browseIndex=-1;wheelRemainder=0;browseUntil=0;returnFromBrowse=true;manualTransition=manualLayoutPending=animateReturn;KillTimer(hwnd,4);layoutDirty=true;}
  float scale()const{return dpi/96.f;}
- float lyricAnchor()const{return height/2+4-(mainRowHeight*(1+contextFontSize/currentFontSize)+11)/2;}
+ void updateLyricViewport(){
+  viewportTop=32;
+  viewportBottom=transport.y-14;
+  if(showTime)viewportBottom=std::min(viewportBottom,height-timeInset()-18.f);
+  layoutDirty=true;
+ }
+ float timeInset()const{return 12.f+std::clamp((height-MinWindowHeight)*.1f,0.f,10.f);}
+ float lyricAnchor()const{return height/2+4+std::clamp((height-MinWindowHeight)*.15f,0.f,11.f)-(mainRowHeight*(1+contextFontSize/currentFontSize)+11)/2;}
  enum class LyricView {Waiting,StaticPreview,Prelude,Rows};
  bool staticPreview()const{return untimed||(!valid&&!hasClock);}
  LyricView lyricView()const{if(lines.empty())return LyricView::Waiting;if(browseIndex>=0)return LyricView::Rows;if(staticPreview())return LyricView::StaticPreview;return index<0?LyricView::Prelude:LyricView::Rows;}
@@ -246,15 +252,15 @@ class App : private PlaybackState, private FrameScheduler {
   geometryPixels={rect.right,rect.bottom};geometryDpi=dpi;flight=LyricFlight();recordNormalBounds();
   width=std::max(1.f,float(rect.right)/scale());height=std::max(1.f,float(rect.bottom)/scale());
   auto art=coverGeometry(rect.right,rect.bottom,scale());artSize=art.side;artRadius=art.radius;
-  artBounds=D2D1::RectF(art.left,art.top,art.left+art.side,art.top+art.side);textX=artBounds.right+16;transport=transportGeometry(width,height,textX,scale());
-  viewportTop=32;viewportBottom=std::min(height-28,transport.y-14);
+  artBounds=D2D1::RectF(art.left,art.top,art.left+art.side,art.top+art.side);textX=artBounds.right+art.gap;transport=transportGeometry(width,height,textX,scale());
+  updateLyricViewport();
   check(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(artBounds,artRadius,artRadius),coverClip.put()));
-  HRGN region=CreateRoundRectRgn(0,0,rect.right+1,rect.bottom+1,int(34*scale()),int(34*scale()));if(!SetWindowRgn(hwnd,region,FALSE))DeleteObject(region);
+  HRGN region=CreateRoundRectRgn(0,0,rect.right+1,rect.bottom+1,int(2*WindowRadius*scale()),int(2*WindowRadius*scale()));if(!SetWindowRgn(hwnd,region,FALSE))DeleteObject(region);
   graphics.resize(width,height);
   if(graphics.target&&!cover.pixels.empty()&&!resizing&&graphics.coverTargetSide!=coverDisplayPixels()){
    try{graphics.updateCover(cover,coverDisplayPixels());}catch(...){graphics.clear();}
   }
-  layoutDirty=true;return true;
+  return true;
  }
  void discardTarget(){fluid.releaseGpu();graphics.clear();target.reset();}
  void ensureTarget(){
@@ -270,7 +276,7 @@ class App : private PlaybackState, private FrameScheduler {
  float rowWidth(const LyricGroup&g)const;
  bool canScroll(int id)const;
  float timedHorizontalPhase(const LyricGroup&g,double time,int id)const;
- float horizontalPhase(const LyricGroup&g,double time,int id,double now)const;
+ float horizontalPhaseAtZoom(const LyricGroup&g,double time,int id,float zoom)const;
  float horizontalPhase(const LyricGroup&g,double time,int id)const;
  void drawInterludeAt(Graphics&g,const InterludeAnimation&animation,float x,float y,double time,double start,double duration,double now,float opacity=1);
  static bool hasVocalChar(const std::wstring&text);
@@ -282,7 +288,8 @@ class App : private PlaybackState, private FrameScheduler {
  bool hasLongNoteGlow(const LyricGroup&row,int id,double time)const;
  FloatWord wordMotion(const LyricGroup&row,size_t index,double time,double now)const;
  struct WordPlacement {float x,y,scale,alpha;};
- float lyricLeft(const LyricGroup&row,int id,double time,double now,float zoom)const;
+ float scrollReference(const LyricGroup&row,float measured,float zoom)const;
+ float scrollOffset(const LyricGroup&row,int id,double time,float zoom,bool subtitle=false)const;
  WordPlacement wordPlacement(const LyricGroup&row,size_t i,double time,double now,float left,float y,float zoom)const;
  float glowClipLeft()const;
  bool glowMayBeVisible(const Glyph&word,const WordPlacement&p)const;
@@ -360,7 +367,8 @@ class App : private PlaybackState, private FrameScheduler {
  void report(const std::string&type,bool accepted=true,bool detailed=false);
  void command(const std::string&action,double pos=0);
  void focusMainWindow(){if(!ownerProcess.focusMainWindow(hwnd))command("focusMain");}
- void cancelSeek(bool clearWheel=true){if(clearWheel)cancelWheelSeek();seekRequest=0;KillTimer(hwnd,3);}
+ void finishSeek(){seekRequest=0;KillTimer(hwnd,3);}
+ void cancelSeek(){cancelWheelSeek();finishSeek();}
  void requestSeek(double target){
   cancelWheelSeek();
   if(!bridge)return;
